@@ -1,0 +1,51 @@
+"rules","support","confidence","lift","itemset"
+"669","{contempt=alto,repair_attempt_success=bajo,conflict_frequency_weekly=alto} => {divorced=Sí}",0.0110003055640434,0.897959183673469,1.95132395587717,181
+"699","{contempt=alto,defensiveness=alto,conflict_frequency_weekly=alto} => {divorced=Sí}",0.0111391983110642,0.895089285714286,1.94508748016592,189
+"638","{criticism=alto,contempt=alto,conflict_frequency_weekly=alto} => {divorced=Sí}",0.0115836551015306,0.891025641025641,1.93625691484257,173
+"897","{household_income_usd=bajo,contempt=alto,conflict_frequency_weekly=alto} => {divorced=Sí}",0.0120836689908053,0.889570552147239,1.9330949116714,241
+"828","{financial_stress=alto,contempt=alto,conflict_frequency_weekly=alto} => {divorced=Sí}",0.0108336342676185,0.888382687927107,1.9305136051363,223
+"677","{premarital_counseling=No,contempt=alto,repair_attempt_success=bajo} => {divorced=Sí}",0.0138892747020751,0.88809946714032,1.92989814786819,183
+"689","{n_children=1-2,contempt=alto,repair_attempt_success=bajo} => {divorced=Sí}",0.0101947276313231,0.882211538461538,1.91710329428208,186
+"1","{criticism=alto,positive_negative_ratio=<1} => {divorced=Sí}",0.0103058418289397,0.877068557919622,1.90592726165329,1
+"729","{contempt=alto,conflict_frequency_weekly=alto,shared_activities_weekly=bajo} => {divorced=Sí}",0.0129725825717381,0.876172607879925,1.9039803036985,197
+"5489","{criticism=alto,defensiveness=alto,repair_attempt_success=bajo} => {divorced=Sí}",0.0132781466151838,0.872262773722628,1.89548397870584,1439
+"693","{contempt=alto,repair_attempt_success=bajo} => {divorced=Sí}",0.0172782577293814,0.871148459383754,1.89306250086658,187
+"646","{premarital_counseling=No,criticism=alto,contempt=alto} => {divorced=Sí}",0.0147504097336037,0.869067103109656,1.88853957774022,175
+"707","{premarital_counseling=No,contempt=alto,defensiveness=alto} => {divorced=Sí}",0.0144726242395622,0.866888519134775,1.88380537246968,191
+"662","{criticism=alto,contempt=alto,stonewalling=medio} => {divorced=Sí}",0.0105280702241729,0.865296803652968,1.88034647076562,179
+"824","{household_income_usd=bajo,financial_stress=alto,contempt=alto} => {divorced=Sí}",0.0109725270146393,0.860566448801743,1.87006710071314,222
+"933","{household_income_usd=bajo,contempt=alto,stonewalling=medio} => {divorced=Sí}",0.01111141976166,0.860215053763441,1.86930349634372,250
+"737","{premarital_counseling=No,contempt=alto,shared_activities_weekly=bajo} => {divorced=Sí}",0.017028250784744,0.859747545582048,1.86828757053049,199
+"836","{financial_stress=alto,premarital_counseling=No,contempt=alto} => {divorced=Sí}",0.015361537820495,0.858695652173913,1.86600173745072,225
+"658","{n_children=1-2,criticism=alto,contempt=alto} => {divorced=Sí}",0.010361398927748,0.857471264367816,1.8633410627778,178
+"14","{premarital_counseling=No,positive_negative_ratio=<1,shared_activities_weekly=bajo} => {divorced=Sí}",0.0108614128170227,0.857456140350877,1.86330819730117,5
+"905","{household_income_usd=bajo,premarital_counseling=No,contempt=alto} => {divorced=Sí}",0.0174727075752104,0.854619565217391,1.85714413426662,243
+"715","{contempt=alto,defensiveness=alto,positive_negative_ratio=1-5} => {divorced=Sí}",0.0142781743937332,0.853820598006645,1.85540792633353,193
+"765","{contempt=alto,stonewalling=medio,shared_activities_weekly=bajo} => {divorced=Sí}",0.0121392260896136,0.853515625,1.85474520007093,206
+"723","{contempt=alto,defensiveness=alto} => {divorced=Sí}",0.0177227145198478,0.852941176470588,1.8534968858967,195
+"666","{criticism=alto,contempt=alto} => {divorced=Sí}",0.0177227145198478,0.851802403204272,1.85102225721059,180
+"1154","{contempt=alto,stonewalling=medio,conflict_frequency_weekly=alto} => {divorced=Sí}",0.0172227006305731,0.850480109739369,1.84814882714642,307
+"7489","{defensiveness=alto,repair_attempt_success=bajo,shared_activities_weekly=bajo} => {divorced=Sí}",0.0161948943026195,0.849854227405248,1.84678874395518,1950
+"337","{marriage_number=Tercer matrimonio,contempt=medio,positive_negative_ratio=1-5} => {divorced=Sí}",0.0138337176032668,0.849829351535836,1.84673468706619,93
+"18","{positive_negative_ratio=<1,shared_activities_weekly=bajo} => {divorced=Sí}",0.0133059251645879,0.849290780141844,1.84556433625053,6
+"5505","{household_income_usd=bajo,criticism=alto,repair_attempt_success=bajo} => {divorced=Sí}",0.0132781466151838,0.849023090586146,1.84498262936199,1443
+"5662","{household_income_usd=bajo,criticism=alto,defensiveness=alto} => {divorced=Sí}",0.0150559737770494,0.846875,1.84031468821683,1483
+"1118","{premarital_counseling=No,contempt=alto,conflict_frequency_weekly=alto} => {divorced=Sí}",0.0253895941553932,0.844731977818854,1.83565776104678,298
+"859","{education_level=Secundaria,premarital_counseling=No,contempt=alto} => {divorced=Sí}",0.013500375010417,0.84375,1.83352385910902,231
+"5493","{criticism=alto,repair_attempt_success=bajo,shared_activities_weekly=bajo} => {divorced=Sí}",0.0144448456901581,0.842787682333874,1.83143267996723,1440
+"1130","{n_children=1-2,contempt=alto,conflict_frequency_weekly=alto} => {divorced=Sí}",0.0184449568043557,0.842639593908629,1.83111087414685,301
+"7509","{household_income_usd=bajo,defensiveness=alto,repair_attempt_success=bajo} => {divorced=Sí}",0.0143892885913498,0.842276422764228,1.83032167952973,1955
+"989","{age_gap_years=3-5,contempt=alto,conflict_frequency_weekly=alto} => {divorced=Sí}",0.0108891913664268,0.841201716738197,1.82798627314128,265
+"5497","{financial_stress=alto,criticism=alto,repair_attempt_success=bajo} => {divorced=Sí}",0.0123058973860385,0.840607210626186,1.82669437253001,1441
+"2487","{contempt=medio,stonewalling=alto,repair_attempt_success=bajo} => {divorced=Sí}",0.0112780910580849,0.840579710144927,1.82663461218805,654
+"4","{repair_attempt_success=bajo,positive_negative_ratio=<1} => {divorced=Sí}",0.0113892052557015,0.840163934426229,1.82573110439514,2
+"749","{n_children=1-2,contempt=alto,shared_activities_weekly=bajo} => {divorced=Sí}",0.0121670046390178,0.839080459770115,1.82337664320079,202
+"769","{contempt=alto,shared_activities_weekly=bajo} => {divorced=Sí}",0.0206950193060918,0.838963963963964,1.82312349020516,207
+"333","{marriage_number=Tercer matrimonio,premarital_counseling=No,contempt=medio} => {divorced=Sí}",0.0136392677574377,0.837883959044369,1.8207765689749,92
+"844","{financial_stress=alto,contempt=alto,positive_negative_ratio=1-5} => {divorced=Sí}",0.0145837384371788,0.837320574162679,1.81955229682979,227
+"925","{household_income_usd=bajo,criticism=medio,contempt=alto} => {divorced=Sí}",0.0107780771688102,0.836206896551724,1.81713220264189,248
+"635","{contempt=alto,stonewalling=alto} => {divorced=Sí}",0.0101947276313231,0.835990888382688,1.81666280278211,172
+"1063","{contempt=alto,conflict_frequency_weekly=alto,shared_activities_weekly=medio} => {divorced=Sí}",0.012944804022334,0.835125448028674,1.81478214436703,284
+"2452","{criticism=alto,stonewalling=alto,conflict_frequency_weekly=alto} => {divorced=Sí}",0.0120558904414011,0.834615384615385,1.81367374325542,645
+"7","{defensiveness=alto,positive_negative_ratio=<1} => {divorced=Sí}",0.0111947554098725,0.834368530020704,1.81313731209799,3
+"345","{marriage_number=Tercer matrimonio,criticism=medio,contempt=medio} => {divorced=Sí}",0.0101669490819189,0.83371298405467,1.81171276789714,95
