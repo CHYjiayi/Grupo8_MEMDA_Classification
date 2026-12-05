@@ -1,0 +1,243 @@
+14/10 00:05:48  Inicio (3 núcleos) 
+14/10 00:05:49  2. Diagnóstico 
+14/10 00:05:57  5. Cribado 
+14/10 00:05:57  Cribado: 52 tareas (52 pendientes) 
+14/10 00:30:16  Inicio (3 núcleos) 
+14/10 00:30:16  2. Diagnóstico 
+14/10 00:30:22  5. Cribado 
+14/10 00:30:22  Cribado: 52 tareas (52 pendientes) 
+14/10 00:31:35    terminada: MICE pmm (original, base 1) en 1.2 min 
+14/10 00:32:39    terminada: MICE norm (original, base 1) en 1.1 min 
+14/10 00:33:44    terminada: MICE norm.predict (original, base 1) en 1.1 min 
+14/10 00:34:50    terminada: MICE norm.boot (original, base 1) en 1.1 min 
+14/10 00:36:41    terminada: MICE lasso.norm (original, base 1) en 1.9 min 
+14/10 00:38:25    terminada: missForest (mascara, base 1) en 7.8 min 
+14/10 00:41:02    terminada: MICE rf (original, base 1) en 2.6 min 
+14/10 00:42:06    terminada: MICE pmm + log (original, base 1) en 1.1 min 
+14/10 00:42:32    terminada: missForest (original, base 1) en 12 min 
+14/10 00:43:05    terminada: MICE norm + log (original, base 1) en 1 min 
+14/10 00:43:42    terminada: MICE cart (original, base 1) en 7 min 
+14/10 00:44:03    terminada: MICE logreg.boot/polr (original, base 1) en 1 min 
+14/10 00:44:27    terminada: MICE logreg/lda (original, base 1) en 0.4 min 
+14/10 00:44:30    terminada: MICE logreg/polyreg (original, base 1) en 2 min 
+14/10 00:45:36    terminada: MICE lasso.logreg/polr (original, base 1) en 1.9 min 
+14/10 00:45:38    terminada: MICE rf/rf (original, base 1) en 1.1 min 
+14/10 00:46:37    terminada: MICE logreg/polr + log (original, base 1) en 1 min 
+14/10 00:46:56    terminada: MICE cart/cart (original, base 1) en 2.5 min 
+14/10 00:47:36    terminada: MICE pmm (mascara, base 1) en 1 min 
+14/10 00:47:38    terminada: MICE logreg/polyreg + log (original, base 1) en 2 min 
+14/10 00:47:56    terminada: MICE norm (mascara, base 1) en 1 min 
+14/10 00:48:37    terminada: MICE norm.predict (mascara, base 1) en 1 min 
+14/10 00:48:39    terminada: MICE norm.boot (mascara, base 1) en 1 min 
+14/10 00:49:40    terminada: MICE lasso.norm (mascara, base 1) en 1.7 min 
+14/10 00:50:40    terminada: MICE pmm + log (mascara, base 1) en 1 min 
+14/10 00:51:08    terminada: MICE rf (mascara, base 1) en 2.5 min 
+14/10 00:51:37    terminada: MICE norm + log (mascara, base 1) en 1 min 
+14/10 00:52:33    terminada: MICE logreg.boot/polr (mascara, base 1) en 0.9 min 
+14/10 00:53:02    terminada: MICE logreg/polyreg (mascara, base 1) en 1.9 min 
+14/10 00:53:26    terminada: MICE logreg/lda (mascara, base 1) en 0.4 min 
+14/10 00:54:24    terminada: MICE lasso.logreg/polr (mascara, base 1) en 1.8 min 
+14/10 00:55:36    terminada: MICE rf/rf (mascara, base 1) en 1.2 min 
+14/10 00:55:39    terminada: MICE cart (mascara, base 1) en 7 min 
+14/10 00:55:41    terminada: MICE cart/cart (mascara, base 1) en 2.3 min 
+14/10 00:56:34    terminada: MICE logreg/polr + log (mascara, base 1) en 1 min 
+14/10 00:57:28    terminada: kNN k=3 (original, base 1) en 1.8 min 
+14/10 00:57:29    terminada: MICE logreg/polyreg + log (mascara, base 1) en 1.8 min 
+14/10 00:58:21    terminada: kNN k=5 (original, base 1) en 1.8 min 
+14/10 00:59:17    terminada: kNN k=11 (original, base 1) en 1.8 min 
+14/10 00:59:23    terminada: kNN k=25 (original, base 1) en 1.9 min 
+14/10 01:00:22    terminada: kNN k=51 (original, base 1) en 2 min 
+14/10 01:02:30    terminada: kNN k=3 (mascara, base 1) en 3.2 min 
+14/10 01:02:39    terminada: kNN k=5 (mascara, base 1) en 3.3 min 
+14/10 01:03:40    terminada: kNN k=11 (mascara, base 1) en 3.3 min 
+14/10 01:03:40    terminada: Mediana / moda (original, base 1) en 0 min 
+14/10 01:03:41    terminada: Media (original, base 1) en 0 min 
+14/10 01:03:41    terminada: Aleatorio (original, base 1) en 0 min 
+14/10 01:03:42    terminada: Mediana / moda (mascara, base 1) en 0 min 
+14/10 01:03:42    terminada: Media (mascara, base 1) en 0 min 
+14/10 01:03:43    terminada: Aleatorio (mascara, base 1) en 0 min 
+14/10 01:05:54    terminada: kNN k=25 (mascara, base 1) en 3.4 min 
+14/10 01:06:19    terminada: kNN k=51 (mascara, base 1) en 3.7 min 
+14/10 01:06:21  6. Resultados del cribado 
+14/10 01:06:25  Elegidos: numéricas = MICE pmm + log; categóricas = MICE logreg/polr 
+14/10 01:07:37  7. Robustez 
+14/10 01:07:37  Robustez: 48 tareas (48 pendientes) 
+14/10 01:09:29    terminada: MICE lasso.logreg/polr (mascara, base 2) en 1.9 min 
+14/10 01:09:33    terminada: MICE lasso.logreg/polr (original, base 2) en 1.9 min 
+14/10 01:09:37    terminada: MICE lasso.logreg/polr (original, base 3) en 2 min 
+14/10 01:11:16    terminada: MICE lasso.logreg/polr (mascara, base 3) en 1.8 min 
+14/10 01:11:25    terminada: MICE lasso.logreg/polr (mascara, base 4) en 1.8 min 
+14/10 01:11:28    terminada: MICE lasso.logreg/polr (original, base 4) en 1.9 min 
+14/10 01:11:53    terminada: MICE logreg/lda (original, base 2) en 0.4 min 
+14/10 01:12:17    terminada: MICE logreg/lda (mascara, base 2) en 0.4 min 
+14/10 01:12:41    terminada: MICE logreg/lda (original, base 3) en 0.4 min 
+14/10 01:13:05    terminada: MICE logreg/lda (mascara, base 3) en 0.4 min 
+14/10 01:13:10    terminada: MICE lasso.logreg/polr (original, base 5) en 1.9 min 
+14/10 01:13:14    terminada: MICE lasso.logreg/polr (mascara, base 5) en 1.8 min 
+14/10 01:13:30    terminada: MICE logreg/lda (original, base 4) en 0.4 min 
+14/10 01:13:34    terminada: MICE logreg/lda (mascara, base 4) en 0.4 min 
+14/10 01:13:40    terminada: MICE logreg/lda (original, base 5) en 0.4 min 
+14/10 01:13:53    terminada: MICE logreg/lda (mascara, base 5) en 0.4 min 
+14/10 01:15:30    terminada: MICE logreg/polyreg (mascara, base 2) en 1.8 min 
+14/10 01:15:31    terminada: MICE logreg/polyreg (original, base 2) en 2 min 
+14/10 01:15:49    terminada: MICE logreg/polyreg (original, base 3) en 1.9 min 
+14/10 01:17:22    terminada: MICE logreg/polyreg (mascara, base 3) en 1.9 min 
+14/10 01:17:29    terminada: MICE logreg/polyreg (original, base 4) en 2 min 
+14/10 01:17:39    terminada: MICE logreg/polyreg (mascara, base 4) en 1.8 min 
+14/10 01:18:39    terminada: MICE pmm + log (original, base 2) en 1 min 
+14/10 01:19:19    terminada: MICE logreg/polyreg (original, base 5) en 1.9 min 
+14/10 01:19:21    terminada: MICE logreg/polyreg (mascara, base 5) en 1.9 min 
+14/10 01:19:34    terminada: MICE pmm + log (mascara, base 2) en 0.9 min 
+14/10 01:20:19    terminada: MICE pmm + log (original, base 3) en 1 min 
+14/10 01:20:20    terminada: MICE pmm + log (mascara, base 3) en 1 min 
+14/10 01:20:34    terminada: MICE pmm + log (original, base 4) en 1 min 
+14/10 01:21:17    terminada: MICE pmm + log (mascara, base 4) en 1 min 
+14/10 01:21:28    terminada: MICE pmm + log (original, base 5) en 1.1 min 
+14/10 01:21:31    terminada: MICE pmm + log (mascara, base 5) en 0.9 min 
+14/10 01:23:46    terminada: MICE rf (original, base 2) en 2.5 min 
+14/10 01:23:50    terminada: MICE rf (mascara, base 2) en 2.4 min 
+14/10 01:23:58    terminada: MICE rf (original, base 3) en 2.4 min 
+14/10 01:26:02    terminada: MICE rf (mascara, base 3) en 2.3 min 
+14/10 01:26:17    terminada: MICE rf (mascara, base 4) en 2.3 min 
+14/10 01:26:18    terminada: MICE rf (original, base 4) en 2.5 min 
+14/10 01:27:23    terminada: MICE pmm (original, base 2) en 1.1 min 
+14/10 01:28:23    terminada: MICE pmm (mascara, base 2) en 1 min 
+14/10 01:28:27    terminada: MICE rf (original, base 5) en 2.4 min 
+14/10 01:28:36    terminada: MICE rf (mascara, base 5) en 2.3 min 
+14/10 01:29:26    terminada: MICE pmm (mascara, base 3) en 1 min 
+14/10 01:29:36    terminada: MICE pmm (original, base 3) en 1.2 min 
+14/10 01:29:38    terminada: MICE pmm (original, base 4) en 1 min 
+14/10 01:30:25    terminada: MICE pmm (mascara, base 4) en 1 min 
+14/10 01:30:37    terminada: MICE pmm (mascara, base 5) en 1 min 
+14/10 01:30:39    terminada: MICE pmm (original, base 5) en 1.1 min 
+14/10 01:30:45  8. MICE final 
+14/10 01:30:45  MICE final: 20 tareas (20 pendientes) 
+14/10 01:32:44    terminada: MICE final (original, base 3) en 1.9 min 
+14/10 01:32:46    terminada: MICE final (original, base 2) en 2 min 
+14/10 01:32:48    terminada: MICE final (original, base 1) en 2 min 
+14/10 01:34:44    terminada: MICE final (original, base 6) en 1.9 min 
+14/10 01:34:44    terminada: MICE final (original, base 4) en 2 min 
+14/10 01:35:01    terminada: MICE final (original, base 5) en 2.2 min 
+14/10 01:36:39    terminada: MICE final (original, base 8) en 1.9 min 
+14/10 01:36:42    terminada: MICE final (original, base 7) en 2 min 
+14/10 01:36:55    terminada: MICE final (original, base 9) en 1.9 min 
+14/10 01:38:31    terminada: MICE final (mascara, base 1) en 1.8 min 
+14/10 01:38:34    terminada: MICE final (original, base 10) en 1.9 min 
+14/10 01:38:45    terminada: MICE final (mascara, base 2) en 1.8 min 
+14/10 01:40:19    terminada: MICE final (mascara, base 3) en 1.8 min 
+14/10 01:40:26    terminada: MICE final (mascara, base 4) en 1.8 min 
+14/10 01:40:33    terminada: MICE final (mascara, base 5) en 1.8 min 
+14/10 01:42:10    terminada: MICE final (mascara, base 6) en 1.8 min 
+14/10 01:42:14    terminada: MICE final (mascara, base 7) en 1.8 min 
+14/10 01:42:23    terminada: MICE final (mascara, base 8) en 1.8 min 
+14/10 01:43:59    terminada: MICE final (mascara, base 9) en 1.8 min 
+14/10 01:44:02    terminada: MICE final (mascara, base 10) en 1.8 min 
+14/10 01:45:08  Base final: numéricas = MICE pmm + log; categóricas = MICE logreg/polr; m = 5 
+14/10 01:45:08  9. Comprobaciones 
+14/10 01:45:13  10. Guardar 
+14/10 01:45:15  Fin: 1.25 horas 
+14/10 08:12:12  Inicio (3 núcleos) 
+14/10 08:12:13  2. Diagnóstico 
+14/10 08:12:22  5. Cribado 
+15/10 09:17:31  Inicio (3 núcleos) 
+15/10 09:17:33  2. Diagnóstico 
+15/10 09:17:51  5. Cribado 
+15/10 09:17:51  Cribado: 52 tareas (0 pendientes) 
+15/10 09:17:56  6. Resultados del cribado 
+15/10 09:18:08  Elegidos: numéricas = MICE pmm + log; categóricas = MICE logreg/polr 
+15/10 09:23:06  7. Robustez 
+15/10 09:23:06  Robustez: 48 tareas (0 pendientes) 
+15/10 09:23:26  8. MICE final 
+15/10 09:23:26  MICE final: 20 tareas (0 pendientes) 
+15/10 09:26:22  Base final: numéricas = MICE pmm + log; categóricas = MICE logreg/polr; m = 5 
+15/10 09:26:22  9. Comprobaciones 
+15/10 09:26:35  10. Guardar 
+15/10 09:26:41  Fin: 0.15 horas 
+15/10 10:35:38  Inicio (3 núcleos) 
+15/10 10:35:38  2. Diagnóstico 
+15/10 10:35:45  5. Cribado 
+15/10 10:35:45  Cribado: 52 tareas (0 pendientes) 
+15/10 10:35:48  6. Resultados del cribado 
+15/10 10:35:55  Elegidos: numéricas = MICE pmm + log; categóricas = MICE logreg/polr 
+15/10 10:38:28  7. Robustez 
+15/10 10:38:28  Robustez: 48 tareas (0 pendientes) 
+15/10 10:38:42  8. MICE final 
+15/10 10:38:43  MICE final: 20 tareas (0 pendientes) 
+15/10 10:41:40  Base final: numéricas = MICE pmm + log; categóricas = MICE logreg/polr; m = 5 
+15/10 10:41:40  9. Comprobaciones 
+15/10 10:41:49  10. Guardar 
+15/10 10:41:53  Fin: 0.1 horas 
+15/10 11:04:36  Inicio (3 núcleos) 
+15/10 11:04:36  2. Diagnóstico 
+15/10 11:04:46  5. Cribado 
+15/10 11:04:46  Cribado: 52 tareas (0 pendientes) 
+15/10 11:04:49  6. Resultados del cribado 
+15/10 11:04:53  Elegidos: numéricas = MICE pmm + log; categóricas = MICE logreg/polr 
+15/10 11:06:10  7. Robustez 
+15/10 11:06:11  Robustez: 48 tareas (0 pendientes) 
+15/10 11:06:17  8. MICE final 
+15/10 11:06:18  MICE final: 20 tareas (0 pendientes) 
+15/10 11:07:29  Base final: numéricas = MICE pmm + log; categóricas = MICE logreg/polr; m = 5 
+15/10 11:07:29  9. Comprobaciones 
+15/10 11:07:34  10. Guardar 
+15/10 11:07:36  Fin: 0.05 horas 
+15/10 11:12:50  Inicio (3 núcleos) 
+15/10 11:12:50  2. Diagnóstico 
+15/10 11:12:56  5. Cribado 
+15/10 11:12:56  Cribado: 52 tareas (0 pendientes) 
+15/10 11:12:59  6. Resultados del cribado 
+15/10 11:13:05  Elegidos: numéricas = MICE pmm + log; categóricas = MICE logreg/polr 
+15/10 11:15:25  7. Robustez 
+15/10 11:15:25  Robustez: 48 tareas (0 pendientes) 
+15/10 11:15:33  8. MICE final 
+15/10 11:15:33  MICE final: 20 tareas (0 pendientes) 
+15/10 11:16:57  Base final: numéricas = MICE pmm + log; categóricas = MICE logreg/polr; m = 5 
+15/10 11:16:57  9. Comprobaciones 
+15/10 11:17:07  10. Guardar 
+15/10 11:17:11  Fin: 0.07 horas 
+15/10 22:46:39  Inicio (3 núcleos) 
+15/10 22:46:40  2. Diagnóstico 
+15/10 22:46:47  5. Cribado 
+15/10 22:46:47  Cribado: 26 tareas (0 pendientes) 
+15/10 22:46:47  6. Resultados del cribado 
+15/10 22:46:54  Elegidos: numéricas = MICE pmm + log; categóricas = MICE logreg/polr 
+15/10 22:50:07  7. Robustez 
+15/10 22:50:07  Robustez: 20 tareas (4 pendientes) 
+15/10 23:19:30    terminada: MICE cart (base 4) en 29.2 min 
+15/10 23:19:32    terminada: MICE cart (base 3) en 29.2 min 
+15/10 23:19:44    terminada: MICE cart (base 2) en 29.4 min 
+15/10 23:35:28    terminada: MICE cart (base 5) en 15.8 min 
+15/10 23:35:41  8. MICE final 
+15/10 23:35:41  MICE final: 10 tareas (0 pendientes) 
+15/10 23:37:18  Base final: numéricas = MICE pmm + log; categóricas = MICE logreg/polr; m = 5 
+15/10 23:37:18  9. Comprobaciones 
+15/10 23:37:27  10. Guardar 
+15/10 23:37:32  Fin: 0.85 horas 
+15/10 23:45:25  Inicio (3 núcleos) 
+15/10 23:45:25  2. Diagnóstico 
+15/10 23:45:34  5. Cribado 
+15/10 23:45:34  Cribado: 26 tareas (0 pendientes) 
+15/10 23:45:36  6. Resultados del cribado 
+15/10 23:45:40  Elegidos: numéricas = MICE pmm + log; categóricas = MICE logreg/polr 
+15/10 23:47:04  7. Robustez 
+15/10 23:47:04  Robustez: 20 tareas (0 pendientes) 
+15/10 23:47:09  8. MICE final 
+15/10 23:47:09  MICE final: 10 tareas (0 pendientes) 
+15/10 23:48:14  Base final: numéricas = MICE pmm + log; categóricas = MICE logreg/polr; m = 5 
+15/10 23:48:14  9. Comprobaciones 
+15/10 23:48:23  10. Guardar 
+15/10 23:48:27  Fin: 0.05 horas 
+16/10 00:07:59  Inicio (3 núcleos) 
+16/10 00:07:59  2. Diagnóstico 
+16/10 00:08:10  5. Cribado 
+16/10 00:08:10  Cribado: 26 tareas (0 pendientes) 
+16/10 00:08:12  6. Resultados del cribado 
+16/10 00:08:21  Elegidos: numéricas = MICE pmm + log; categóricas = MICE logreg/polr 
+16/10 00:11:01  7. Robustez 
+16/10 00:11:01  Robustez: 20 tareas (0 pendientes) 
+16/10 00:11:11  8. MICE final 
+16/10 00:11:11  MICE final: 10 tareas (0 pendientes) 
+16/10 00:12:46  Base final: numéricas = MICE pmm + log; categóricas = MICE logreg/polr; m = 5 
+16/10 00:12:46  9. Comprobaciones 
+16/10 00:12:56  10. Guardar 
+16/10 00:12:59  Fin: 0.08 horas 
