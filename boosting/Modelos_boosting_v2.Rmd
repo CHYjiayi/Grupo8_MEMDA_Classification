@@ -303,8 +303,7 @@ dif_submodelo
 
 # Validación interna (fases 1 y 2)
 
-para un conjunto de variables y un fold externo k, `caret::train` evalúa una
-rejilla con los 5 folds internos del train externo k (base1 de mice); cada partición interna se usa dos veces con el mismo modelo (`val j`: AUC de validación interna; `ent j`: AUC del propio train interno).
+para un conjunto de variables y un fold externo k, `caret::train` evalúa una rejilla con los 5 folds internos del train externo k (base1 de mice); cada partición interna se usa dos veces con el mismo modelo (`val j`: AUC de validación interna; `ent j`: AUC del propio train interno).
 
 ```{r validacion-interna}
 auc_internos <- function(cj, k, rejilla) {
@@ -719,12 +718,11 @@ dif_caret <- max(abs(comp_caret$caret - comp_caret$directo))
 kable(comp_caret, digits = 6)
 ```
 
-Diferencia máxima `r formatC(dif_caret, format = "e", digits = 1)`. `r if (dif_caret < 1e-6) "Coinciden." else "**No coinciden: revisar las semillas.**"`
+Diferencia máxima `r formatC(dif_caret, format = "e", digits = 1)`. 
 
 ## Imputación
 
-Mismo modelo con 1, 5 (paso 5) y 10 bases de MICE, y sin imputar. Con los `r n_comprobacion`
-primeros modelos de cada regla.
+Mismo modelo con 1, 5 (paso 5) y 10 bases de MICE, y sin imputar. Con los `r n_comprobacion` primeros modelos de cada regla.
 
 ```{r comp-imputacion}
 cfg_comp <- cfg_modelo %>% filter(puesto <= n_comprobacion)
@@ -867,8 +865,7 @@ gain   <- bind_rows(lapply(names(res_fin), function(m) {
 
 ## Importancia de las variables
 
-Por permutación (caída del AUC de test externo, 5 bases, `r n_perm` permutaciones), con el *gain*
-de xgboost como complemento.
+Por permutación (caída del AUC de test externo, 5 bases, `r n_perm` permutaciones), con el *gain* de xgboost como complemento.
 
 ```{r importancia, fig.height = 6}
 tabla_imp <- bind_rows(lapply(names(finales), function(m) finales[[m]]$imp %>% mutate(modelo = m))) %>%
@@ -925,8 +922,7 @@ cor_reglas <- cor(p_test[["maxAUC_top1"]], p_test[["1SE_top1"]])
 ```
 
 Correlación entre las predicciones de test.csv de `maxAUC_top1` y `1SE_top1`:
-`r sprintf("%.6f", cor_reglas)`. Como mucho se suben 5 submissions al día; entre modelos con
-correlación > 0.99 basta con subir uno.
+`r sprintf("%.6f", cor_reglas)`. 
 
 # Guardar resultados
 

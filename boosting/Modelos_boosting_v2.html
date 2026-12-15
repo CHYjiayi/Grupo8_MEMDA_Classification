@@ -1568,7 +1568,7 @@ border-radius: 0px;
 <h1 class="title toc-ignore">Boosting (XGBoost), versión 2</h1>
 <h3 class="subtitle">MEMDA, Grupo 8 · dos reglas de decisión: AUC máximo
 y un error estándar (1-SE)</h3>
-<h4 class="date">14/12/2026</h4>
+<h4 class="date">16/12/2026</h4>
 
 </div>
 
@@ -3802,7 +3802,7 @@ kable(comp_caret, digits = 6)</code></pre>
 </tr>
 </tbody>
 </table>
-<p>Diferencia máxima 0.0e+00. Coinciden.</p>
+<p>Diferencia máxima 0.0e+00.</p>
 </div>
 <div id="imputación" class="section level2" number="8.2">
 <h2><span class="header-section-number">8.2</span> Imputación</h2>
@@ -5582,9 +5582,7 @@ correlación: test.csv</caption>
 </table>
 <pre class="r"><code>cor_reglas &lt;- cor(p_test[[&quot;maxAUC_top1&quot;]], p_test[[&quot;1SE_top1&quot;]])</code></pre>
 <p>Correlación entre las predicciones de test.csv de
-<code>maxAUC_top1</code> y <code>1SE_top1</code>: 0.992013. Como mucho
-se suben 5 submissions al día; entre modelos con correlación &gt; 0.99
-basta con subir uno.</p>
+<code>maxAUC_top1</code> y <code>1SE_top1</code>: 0.992013.</p>
 </div>
 </div>
 <div id="guardar-resultados" class="section level1" number="11">
