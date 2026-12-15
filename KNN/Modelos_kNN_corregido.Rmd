@@ -1,0 +1,851 @@
+---
+title: "Modelización con kNN: validación cruzada anidada"
+subtitle: "MEMDA, Grupo 8"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 9, fig.height = 5, fig.align = "center")
+```
+
+# Objetivo y diseño
+
+kNN estima la probabilidad de divorcio de un matrimonio con sus k vecinos más parecidos de la parte de entrenamiento:
+
+$$\hat{p}(x) = \frac{\sum_{i=1}^{k} \omega_i \, y_i}{\sum_{i=1}^{k} \omega_i}$$
+
+**Configuración** = conjunto de variables + pesos a las variables + núcleo (pesos a los individuos, ω) + k. Distancia euclídea con las variables estandarizadas con la media y la desviación de la parte de entrenamiento correspondiente; con pesos a las variables (w):
+
+$$d(x_i, x_l) = \sqrt{\sum_j w_j \, (z_{ij} - z_{lj})^2}$$
+
+| Familia | Variables | Pesos a las variables | Núcleos | k |
+|---|---|---|---|---|
+| Clásico | 14 numéricas | no | rectangular | 15 valores, de 5 a 1 001 |
+| Sin pesos | conjuntos de 16, 18, 19 y 21 variables | no | rectangular, 1/d, triangular, epanechnikov, gaussiano | ídem |
+| \|β\| | 18 variables | \|β\| de una logística con las variables en z | ídem | ídem |
+| β² | 18 variables | β² | ídem | ídem |
+| Random forest | 18 variables | importancia (impureza) de `ranger` | ídem | ídem |
+
+Los pesos a las variables y la estandarización se calculan con la parte de entrenamiento de cada partición.
+
+**Validación cruzada anidada.**
+
+- Base train: los 35 999 matrimonios de `train.csv`. `test.csv` solo se usa para las submissions.
+- Fold externo k (k = 1 a 5): `06_folds_estratificados.rds`. Test externo k: el fold k (~7 200),
+  solo para evaluar. Train externo k: los otros 4 (~28 800).
+- Fold interno j (j = 1 a 5): `06_folds_anidados.rds`. Validación interna (k, j): el fold interno
+  j del train externo k (~5 760). Train interno (k, j): el resto del train externo k (~23 000).
+
+Los hiperparámetros se eligen solo con los folds internos: el test externo k no interviene en
+ninguna elección del fold externo k.
+
+1. **Folds internos (base 1 de MICE).** Cada configuración se entrena con el train interno (k, j)
+   y se calcula su AUC en la validación interna y en el train interno (muestra estratificada de
+   5 000 individuos, cada uno incluido entre sus vecinos). Nota interna = media de los 5 AUC de
+   validación interna; diferencia interna = media de las 5 diferencias train − validación.
+2. **Regla de decisión en cada fold externo.** Se descartan las configuraciones con diferencia
+   interna > 0.05 y se ordenan por nota interna (empate a 5 decimales: la más sencilla). El top 3 son las 3 primeras de familias de pesos distintas (sin pesos, $\beta$, $\beta^2$, random forest).
+3. **Folds externos (base 1).** El top 3 de cada fold externo se entrena con su train externo y
+   predice su test externo y su train externo. El primero del top da el AUC de referencia.
+4. **Modelos finales.** La misma regla con la nota global (media de los 25 AUC de validación
+   interna) y la diferencia global, sin configuraciones con predicciones idénticas.
+5. **Evaluación con las 5 bases de MICE.** Cada modelo final se entrena con el train externo k en
+   cada base y se promedian las probabilidades. Diferencia train − test > 0.05: aviso.
+6. **Submissions.** Los 3 modelos finales con toda la base train en las 5 bases.
+
+**Orden de sencillez** (empates): menos tipos de pesos (a las variables y a los individuos), menos
+variables, k mayor y, por último, el orden de los núcleos de la tabla.
+
+**Limitaciones.** Las decisiones de la ingeniería de variables (transformaciones y variables
+eliminadas) se tomaron con toda la base train y se mantienen fijas. La distancia de Gower no
+entra en la búsqueda por su coste (más de una hora por partición).
+
+# Configuración
+
+```{r configuracion}
+semilla            <- 123
+k_grid             <- c(5, 11, 21, 31, 51, 75, 101, 151, 201, 251, 301, 401, 501, 751, 1001)
+nuc_eucl           <- c("rectangular", "inv", "triangular", "epanechnikov", "gaussian")
+quitar_ademas      <- c("religious_attendance")
+quitar_de_principal <- list(sin_frontera = c("age_gap_years", "n_children"))
+n_muestra_train    <- 5000     # train interno: muestra estratificada para su AUC
+umbral_sobreajuste <- 0.05
+n_finales          <- 3
+n_procesos         <- 5        # unos 500 MB de RAM por proceso
+version_codigo     <- "knn_anidada_v1"
+```
+
+# Librerías y datos
+
+```{r librerias}
+# install.packages(c("FNN", "ranger", "kknn", "pROC", "dplyr", "tidyr", "ggplot2", "knitr"))
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(pROC)
+library(knitr)
+library(parallel)
+```
+
+```{r datos}
+env_trabajo <- environment()
+dir_datos  <- file.path("..", "datos")
+dir_salida <- "modelos_knn"
+dir.create(dir_salida, showWarnings = FALSE)
+
+base       <- as.data.frame(readRDS(file.path(dir_datos, "03_datos_outliers.rds")))   # base 1 de MICE
+bases_mice <- lapply(readRDS(file.path(dir_datos, "02_mice_bases.rds")), as.data.frame)
+info_feat  <- readRDS(file.path(dir_datos, "04_info_feature.rds"))
+fe_dist    <- as.data.frame(readRDS(file.path(dir_datos, "04_feature_distancias.rds")))
+test_csv   <- read.csv(file.path(dir_datos, "test.csv"), encoding = "UTF-8")
+
+var_resp    <- "divorced"
+var_id      <- "ID"
+predictoras <- setdiff(names(base), c("conjunto", var_id, var_resp))
+var_num     <- predictoras[sapply(base[predictoras], is.numeric)]
+var_cat     <- predictoras[sapply(base[predictoras], is.factor)]
+var_ord     <- c("marriage_number", "education_level", "religious_attendance")
+var_bin     <- setdiff(var_cat, var_ord)
+eliminadas_fe <- info_feat$eliminadas
+lambda_years  <- info_feat$parametros$lambda_years_distancias   # Box-Cox, estimado en train
+
+es_tr    <- base$conjunto == "train"
+y        <- as.integer(as.character(base[[var_resp]][es_tr]))
+n_tr     <- length(y)
+ids_test <- as.character(base[[var_id]][!es_tr])
+
+igual_base1 <- sapply(predictoras, function(v)
+  all(as.character(base[[v]]) == as.character(bases_mice[[1]][[v]])))
+stopifnot(length(predictoras) == 21, length(var_num) == 14, length(var_bin) == 4,
+          all(var_ord %in% var_cat), n_tr == 35999, all(y %in% 0:1),
+          length(bases_mice) == 5, all(igual_base1),
+          all(sapply(bases_mice, function(b) identical(b[[var_id]], base[[var_id]]))),
+          identical(fe_dist[[var_id]], base[[var_id]]),
+          nrow(test_csv) == 9001, setequal(ids_test, as.character(test_csv$ID)))
+```
+
+# Preparación
+
+## Transformaciones de la ingeniería de variables
+
+Log en ingresos y ratio, Box-Cox en `years_married` (λ de `04_info_feature.rds`) y ordinales como
+entero. Se aplican igual a las 5 bases de MICE.
+
+```{r preparar}
+preparar <- function(b) {
+  d <- b[c("conjunto", var_id, var_resp, predictoras)]
+  d[[var_resp]]             <- as.integer(as.character(d[[var_resp]]))
+  d$household_income_usd    <- log(d$household_income_usd)
+  d$positive_negative_ratio <- log(d$positive_negative_ratio)
+  d$years_married           <- (d$years_married^lambda_years - 1) / lambda_years
+  for (v in var_ord) d[[v]] <- as.integer(d[[v]])
+  d
+}
+datos <- preparar(base)
+D_tr  <- c(list(datos[es_tr, ]), lapply(bases_mice[-1], function(b) preparar(b)[es_tr, ]))
+D_te  <- c(list(datos[!es_tr, ]), lapply(bases_mice[-1], function(b) preparar(b)[!es_tr, ]))
+stopifnot(all(sapply(D_tr, function(d) identical(d[[var_resp]], y))))
+
+# Binarias 0/1 y ordinales enteras
+matriz_num <- function(d, v) {
+  X <- d[v]
+  for (b in intersect(v, var_bin)) X[[b]] <- as.integer(X[[b]] != "No")
+  as.matrix(X)
+}
+
+# Comprobación: se reproduce la base de distancias de la ingeniería de variables
+nombre_fe <- function(v) ifelse(v %in% c("household_income_usd", "positive_negative_ratio"),
+                                paste0("log_", v),
+                                ifelse(v == "years_married", "bc_years_married", v))
+v_fe   <- setdiff(predictoras, eliminadas_fe)
+dif_fe <- max(abs(matriz_num(datos, v_fe) - as.matrix(fe_dist[nombre_fe(v_fe)])))
+stopifnot(setequal(nombre_fe(v_fe), info_feat$variables$distancias), dif_fe < 1e-8)
+```
+
+Diferencia máxima con `04_feature_distancias.rds`: `r sprintf("%.1e", dif_fe)`.
+
+## Conjuntos de variables
+
+```{r conjuntos}
+principal <- setdiff(predictoras, c(eliminadas_fe, quitar_ademas))
+conjuntos <- c(list(principal     = principal,
+                    ing_variables = setdiff(predictoras, eliminadas_fe),
+                    todas         = predictoras),
+               lapply(quitar_de_principal, function(q) setdiff(principal, q)),
+               list(numericas = var_num))
+stopifnot(all(unlist(conjuntos) %in% predictoras), !anyDuplicated(lapply(conjuntos, sort)))
+
+data.frame(conjunto = names(conjuntos), n_variables = lengths(conjuntos),
+           quitadas = sapply(conjuntos, function(v) paste(setdiff(predictoras, v), collapse = ", ")),
+           row.names = NULL) %>% kable()
+```
+
+## Folds externos e internos
+
+```{r folds}
+dir_folds <- dir_salida
+f_estrat  <- file.path(dir_folds, "06_folds_estratificados.rds")
+f_anid    <- file.path(dir_folds, "06_folds_anidados.rds")
+stopifnot(file.exists(f_estrat))
+folds_df <- readRDS(f_estrat)
+fold     <- folds_df$fold[match(base[[var_id]][es_tr], folds_df$ID)]
+
+if (!file.exists(f_anid)) {
+  base  <- as.data.frame(readRDS(file.path("..", "datos", "03_datos_outliers.rds")))
+  folds <- readRDS(file.path("..", "KNN", "modelos_knn", "06_folds_estratificados.rds"))
+  d <- data.frame(ID = base$ID[base$conjunto == "train"],
+                  divorced = as.integer(as.character(base$divorced[base$conjunto == "train"])))
+  d$fold <- folds$fold[match(d$ID, folds$ID)]
+  stopifnot(nrow(d) == 35999, !anyNA(d$fold))
+  set.seed(123)
+  for (k in 1:5) {
+    col <- paste0("interno_", k)
+    d[[col]] <- NA_integer_
+    for (cl in 0:1) {
+      i <- which(d$fold != k & d$divorced == cl)
+      d[[col]][i] <- sample(rep(1:5, length.out = length(i)))
+    }
+  }
+  saveRDS(d[c("ID", "fold", paste0("interno_", 1:5))],
+          file.path("..", "KNN", "modelos_knn", "06_folds_anidados.rds"))
+  rm(d, folds, col, i, k, cl)
+}
+folds_an <- readRDS(f_anid)
+pos_an   <- match(as.character(base[[var_id]][es_tr]), as.character(folds_an$ID))
+interno  <- as.matrix(folds_an[pos_an, paste0("interno_", 1:5)])
+
+# Mismos ID y fold externo que 06_folds_estratificados.rds, y NA justo en el test externo k
+stopifnot(!anyNA(fold), setequal(fold, 1:5), !anyNA(pos_an),
+          setequal(folds_an$ID, folds_df$ID), nrow(folds_an) == nrow(folds_df),
+          all(folds_an$fold[pos_an] == fold),
+          all(sapply(1:5, function(k) all(is.na(interno[fold == k, k])) &&
+                                      all(interno[fold != k, k] %in% 1:5))))
+
+# % de divorcio en cada fold interno (filas: fold externo)
+round(100 * t(sapply(1:5, function(k) tapply(y[fold != k], interno[fold != k, k], mean))), 2)
+```
+
+# Funciones
+
+```{r funciones}
+`%||%` <- function(a, b) if (is.null(a)) b else a
+
+# AUC por rangos (Mann-Whitney)
+auc_rapido <- function(yv, p) {
+  r  <- rank(p)
+  n1 <- sum(yv == 1); n0 <- length(yv) - n1
+  (sum(r[yv == 1]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+}
+
+# Pesos a las variables, estimados con la parte de entrenamiento (suman 1)
+pesos_variables <- function(d_tr, y_tr, v, tipo, p = 1) {
+  w <- switch(tipo,
+    ninguno = rep(1, length(v)),
+    beta    = {
+      Z <- scale(matriz_num(d_tr, v))
+      abs(suppressWarnings(glm.fit(cbind(1, Z), y_tr, family = binomial()))$coefficients[-1])
+    },
+    rf      = {
+      rf <- ranger::ranger(x = d_tr[v], y = y_tr, num.trees = 500,
+                           importance = "impurity", seed = 123)
+      pmax(rf$variable.importance[v], 0)
+    },
+    stop("Tipo de pesos desconocido: ", tipo))
+  w <- w^p
+  setNames(w / sum(w), v)
+}
+
+# Variables en z con la media y la desviación de d_tr, multiplicadas por la raíz de su peso
+espacio <- function(d_tr, d_q, v, w) {
+  Xtr <- matriz_num(d_tr, v); Xq <- matriz_num(d_q, v)
+  m <- colMeans(Xtr); s <- apply(Xtr, 2, sd)
+  f <- sqrt(w * length(w))
+  list(tr = sweep(scale(Xtr, m, s), 2, f, "*"), q = sweep(scale(Xq, m, s), 2, f, "*"))
+}
+
+# n vecinos más cercanos de cada fila de E$q en E$tr: D (distancias) e I (índices), n x nrow(E$q)
+vecinos <- function(E, n) {
+  nn <- FNN::get.knnx(data = E$tr, query = E$q, k = n, algorithm = "brute")
+  list(D = t(nn$nn.dist), I = t(nn$nn.index))
+}
+
+# Pesos de los k primeros vecinos; u = distancia / distancia del vecino k + 1
+pesos <- function(D, k, nucleo, eps = 1e-6) {
+  Dk <- D[1:k, , drop = FALSE]
+  if (nucleo == "rectangular") return(matrix(1, k, ncol(D)))
+  if (nucleo == "inv") return(1 / (Dk + eps))
+  u <- sweep(Dk, 2, pmax(D[k + 1, ], eps), "/")
+  u <- pmin(pmax(u, eps), 1 - eps)
+  switch(nucleo,
+         triangular   = 1 - u,
+         epanechnikov = 0.75 * (1 - u^2),
+         gaussian     = dnorm(u * abs(qnorm(1 / (2 * (k + 1))))),
+         stop("Núcleo desconocido: ", nucleo))
+}
+
+# Probabilidad para todos los k y núcleos a partir de una búsqueda de vecinos
+probs_todas <- function(D, Y, nucleos, kg = k_grid) {
+  out <- array(NA_real_, c(ncol(D), length(kg), length(nucleos)),
+               dimnames = list(NULL, k = kg, nucleo = nucleos))
+  for (i in seq_along(kg)) {
+    Yk <- Y[1:kg[i], , drop = FALSE]
+    for (j in seq_along(nucleos)) {
+      W <- pesos(D, kg[i], nucleos[j])
+      out[, i, j] <- colSums(W * Yk) / colSums(W)
+    }
+  }
+  out
+}
+
+# Probabilidad de una configuración (un k y un núcleo), por bloques de filas
+predecir <- function(E, y_tr, nucleo, k, bloque = 4000) {
+  n <- nrow(E$q)
+  unlist(lapply(split(seq_len(n), ceiling(seq_len(n) / bloque)), function(b) {
+    nn <- vecinos(list(tr = E$tr, q = E$q[b, , drop = FALSE]), k + 1)
+    Y  <- matrix(y_tr[nn$I], nrow = k + 1)
+    W  <- pesos(nn$D, k, nucleo)
+    colSums(W * Y[1:k, , drop = FALSE]) / colSums(W)
+  }), use.names = FALSE)
+}
+
+# Particiones (posiciones dentro de la base train). (fe, fi): train interno y validación
+# interna; (fe, 0): train externo y test externo; (0, 0): toda la base train
+filas_ctx <- function(fe, fi) {
+  if (fe == 0) return(list(tr = seq_len(n_tr), va = integer(0)))
+  if (fi == 0) return(list(tr = which(fold != fe), va = which(fold == fe)))
+  list(tr = which(fold != fe & interno[, fe] != fi), va = which(fold != fe & interno[, fe] == fi))
+}
+
+# Muestra estratificada del train interno para su AUC
+muestra_train <- function(tr) {
+  set.seed(semilla)
+  n1 <- round(n_muestra_train * mean(y[tr]))
+  sort(c(sample(tr[y[tr] == 1], n1), sample(tr[y[tr] == 0], n_muestra_train - n1)))
+}
+
+# Tareas----------
+# int: AUC de validación interna y de train interno de todos los k y núcleos de una familia
+tarea_interna <- function(f, fe, fi) {
+  fl <- filas_ctx(fe, fi); d <- D_tr[[1]]
+  w  <- pesos_variables(d[fl$tr, ], y[fl$tr], f$vars, f$pesos_var, f$p)
+  n  <- max(k_grid) + 1
+  auc_de <- function(q) {
+    nn <- vecinos(espacio(d[fl$tr, ], d[q, ], f$vars, w), n)
+    P  <- probs_todas(nn$D, matrix(y[fl$tr][nn$I], nrow = n), f$nucleos)
+    apply(P, c(2, 3), function(p) auc_rapido(y[q], p))
+  }
+  list(val = auc_de(fl$va), train = auc_de(muestra_train(fl$tr)), pesos = w)
+}
+# ext: configuración entrenada con el train externo fe en la base b
+tarea_externa <- function(cfg, fe, b) {
+  fl <- filas_ctx(fe, 0); d <- D_tr[[b]]
+  w  <- pesos_variables(d[fl$tr, ], y[fl$tr], cfg$vars, cfg$pesos_var, cfg$p)
+  list(te = predecir(espacio(d[fl$tr, ], d[fl$va, ], cfg$vars, w), y[fl$tr], cfg$nucleo, cfg$k),
+       tr = predecir(espacio(d[fl$tr, ], d[fl$tr, ], cfg$vars, w), y[fl$tr], cfg$nucleo, cfg$k))
+}
+# fin: configuración entrenada con toda la base train en la base b; predicción de test.csv
+tarea_final <- function(cfg, b) {
+  w <- pesos_variables(D_tr[[b]], y, cfg$vars, cfg$pesos_var, cfg$p)
+  predecir(espacio(D_tr[[b]], D_te[[b]], cfg$vars, w), y, cfg$nucleo, cfg$k)
+}
+
+# Caché: un fichero por tarea---------
+huella <- function(x) {
+  f <- tempfile(); writeBin(serialize(x, NULL, version = 3), f)
+  h <- unname(tools::md5sum(f)); unlink(f)
+  substr(h, 1, 12)
+}
+dir_cache <- file.path(dir_salida, "cache_anidada")
+dir.create(dir_cache, recursive = TRUE, showWarnings = FALSE)
+dir_cache <- normalizePath(dir_cache)
+huella_datos <- huella(list(D_tr, D_te, fold, interno, k_grid, semilla, n_muestra_train,
+                            version_codigo))
+clave_tarea <- function(t) switch(t$tipo,
+  int = list(huella_datos, t$fam[c("vars", "pesos_var", "p", "nucleos")], t$fe, t$fi),
+  ext = list(huella_datos, t$cfg[c("vars", "pesos_var", "p", "nucleo", "k")], t$fe, t$b),
+  fin = list(huella_datos, t$cfg[c("vars", "pesos_var", "p", "nucleo", "k")], t$b))
+ruta_tarea <- function(t) file.path(dir_cache, paste0(t$tipo, "_", huella(clave_tarea(t)), ".rds"))
+correr_tarea <- function(t) {
+  f <- ruta_tarea(t)
+  if (file.exists(f)) return(invisible(NULL))
+  res <- switch(t$tipo,
+    int = tarea_interna(t$fam, t$fe, t$fi),
+    ext = tarea_externa(t$cfg, t$fe, t$b),
+    fin = tarea_final(t$cfg, t$b))
+  tmp <- paste0(f, ".tmp", Sys.getpid())
+  saveRDS(res, tmp)
+  if (!suppressWarnings(file.rename(tmp, f))) unlink(tmp)
+  invisible(NULL)
+}
+
+# Ajustes idénticos de la caché anterior (modelos_knn/cache): mismos datos, misma configuración
+# y mismo train
+dir_cache_ant <- file.path(dir_salida, "cache")
+anterior <- function(nombre, clave) {
+  f <- file.path(dir_cache_ant, paste0(nombre, "_", substr(huella(clave), 1, 10), ".rds"))
+  if (file.exists(f)) readRDS(f)
+}
+importar_anterior <- function(t, ruta) {
+  if (!dir.exists(dir_cache_ant) || t$tipo == "int") return(invisible(NULL))
+  cf  <- t$cfg
+  cf4 <- list(distancia = "euclidea", vars = cf$vars, pesos_var = cf$pesos_var, p = cf$p)
+  ida <- paste0(cf$id_ant, "_", cf$nucleo, "_k", cf$k)
+  res <- NULL
+  if (t$tipo == "ext" && t$b == 1) {
+    cv <- anterior(paste0("cv_", cf$id_ant),
+                   list(c(cf4, list(nucleos = cf$nucleos_fam)), D_tr[[1]][cf$vars], fold, k_grid))
+    tr <- anterior(paste0("train_", ida, "_f", t$fe),
+                   list(cf4, cf$nucleo, cf$k, t$fe, fold, D_tr[[1]][cf$vars]))
+    if (!is.null(cv) && !is.null(tr))
+      res <- list(te = cv$oof[fold == t$fe, as.character(cf$k), cf$nucleo], tr = as.numeric(tr))
+  }
+  if (t$tipo == "ext" && t$b > 1) {
+    cv5 <- anterior(paste0("cv5_", ida, "_b", t$b),
+                    list(cf4, cf$nucleo, cf$k, fold, D_tr[[t$b]][cf$vars]))
+    if (!is.null(cv5)) res <- list(te = cv5[[t$fe]]$te, tr = cv5[[t$fe]]$tr)
+  }
+  if (t$tipo == "fin") {
+    P <- anterior(paste0("test_", ida), list(cf4, cf$nucleo, cf$k, bases_mice))
+    if (!is.null(P)) res <- as.numeric(P[, t$b])
+  }
+  if (!is.null(res)) saveRDS(res, ruta)
+  invisible(NULL)
+}
+
+# Cálculo en paralelo-----------
+datos_trabajo <- c("D_tr", "D_te", "y", "n_tr", "fold", "interno", "k_grid", "semilla",
+                   "n_muestra_train", "var_bin", "dir_cache", "huella_datos")
+abrir_cluster <- function() {
+  cl <- makeCluster(n_procesos)
+  funs <- Filter(function(n) is.function(get(n, envir = env_trabajo)), ls(env_trabajo))
+  objs <- mget(c(datos_trabajo, funs), envir = env_trabajo)
+  objs <- lapply(objs, function(o) { if (is.function(o)) environment(o) <- globalenv(); o })
+  clusterCall(cl, function(o) { list2env(o, envir = globalenv()); NULL }, objs)
+  cl
+}
+ejecutar <- function(tareas) {
+  rutas <- vapply(tareas, ruta_tarea, "")
+  for (i in which(!file.exists(rutas))) importar_anterior(tareas[[i]], rutas[i])
+  falta <- !file.exists(rutas)
+  cat(sum(falta), "de", length(tareas), "tareas pendientes\n")
+  if (any(falta)) {
+    t0 <- Sys.time()
+    cl <- abrir_cluster()
+    on.exit(stopCluster(cl))
+    f <- function(t) correr_tarea(t)
+    environment(f) <- globalenv()
+    invisible(parLapplyLB(cl, tareas[falta], f))
+    cat("Tiempo:", round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1), "min\n")
+  }
+  lapply(rutas, readRDS)
+}
+```
+
+# Configuraciones
+
+```{r configuraciones}
+familia <- function(conjunto, pesos_var = "ninguno", p = 1, nucleos = nuc_eucl) {
+  grupo <- if (pesos_var == "ninguno") "sin pesos" else if (pesos_var == "rf") "random forest" else
+    if (p == 1) "|beta|" else "beta^2"
+  list(id = paste0(conjunto, "_", if (pesos_var == "beta" && p == 2) "beta2" else pesos_var),
+       id_ant = paste("euclidea", conjunto, pesos_var, p, sep = "_"),
+       conjunto = conjunto, vars = conjuntos[[conjunto]], pesos_var = pesos_var, p = p,
+       nucleos = nucleos, grupo = grupo)
+}
+fams <- c(list(familia("numericas", nucleos = "rectangular")),
+          lapply(c("sin_frontera", "principal", "ing_variables", "todas"), familia),
+          list(familia("principal", "beta", 1), familia("principal", "beta", 2),
+               familia("principal", "rf", 1)))
+names(fams) <- sapply(fams, `[[`, "id")
+
+configs <- bind_rows(lapply(seq_along(fams), function(i) {
+  f <- fams[[i]]
+  expand.grid(k = k_grid, nucleo = f$nucleos, stringsAsFactors = FALSE) %>%
+    mutate(familia = f$id, orden_familia = i, grupo = f$grupo, conjunto = f$conjunto,
+           n_vars = length(f$vars), pesos_var = f$pesos_var, p = f$p)
+})) %>%
+  mutate(config = paste0(familia, "_", nucleo, "_k", k),
+         orden_nucleo = match(nucleo, nuc_eucl),
+         complejidad = (pesos_var != "ninguno") + (nucleo != "rectangular")) %>%
+  relocate(config, familia, grupo)
+stopifnot(!anyDuplicated(configs$config))
+cfg_de <- function(id) {
+  r <- configs[match(id, configs$config), ]; f <- fams[[r$familia]]
+  list(id = id, id_ant = f$id_ant, vars = f$vars, pesos_var = f$pesos_var, p = f$p,
+       nucleo = r$nucleo, k = r$k, nucleos_fam = f$nucleos)
+}
+
+configs %>% count(grupo, familia, conjunto, n_vars, name = "configuraciones") %>% kable()
+```
+
+# Elección con los folds internos (pasos 1 y 2)
+
+```{r internos}
+ctx <- data.frame(fe = rep(1:5, each = 5), fi = rep(1:5, 5))   # fila = (fe - 1) * 5 + fi
+tareas_int <- unlist(lapply(seq_len(nrow(ctx)), function(i) lapply(fams, function(f)
+  list(tipo = "int", fam = f, fe = ctx$fe[i], fi = ctx$fi[i]))), recursive = FALSE)
+res_int <- ejecutar(tareas_int)
+
+A_val <- A_tr <- matrix(NA_real_, nrow(ctx), nrow(configs), dimnames = list(NULL, configs$config))
+for (i in seq_along(tareas_int)) {
+  t <- tareas_int[[i]]; r <- res_int[[i]]; fila <- (t$fe - 1) * 5 + t$fi
+  for (nuc in t$fam$nucleos) for (kk in k_grid) {
+    id <- paste0(t$fam$id, "_", nuc, "_k", kk)
+    A_val[fila, id] <- r$val[as.character(kk), nuc]
+    A_tr[fila, id]  <- r$train[as.character(kk), nuc]
+  }
+}
+pesos_int <- lapply(seq_along(tareas_int), function(i)
+  c(tareas_int[[i]][c("fe", "fi")], familia = tareas_int[[i]]$fam$id, res_int[[i]]["pesos"]))
+rm(res_int)
+stopifnot(!anyNA(A_val), !anyNA(A_tr))
+
+# Regla de decisión: filtro de sobreajuste, orden por nota (5 decimales) y sencillez, y la
+# primera configuración de cada familia de pesos hasta tener n
+elegir <- function(nota, dif, firma = NULL, n = n_finales) {
+  cand <- configs %>% mutate(nota = nota, dif = dif, firma = firma %||% config) %>%
+    filter(dif <= umbral_sobreajuste) %>%
+    arrange(desc(round(nota, 5)), complejidad, n_vars, desc(k), orden_nucleo, orden_familia) %>%
+    filter(!duplicated(firma))
+  out <- cand[0, ]
+  for (i in seq_len(nrow(cand))) {
+    if (cand$grupo[i] %in% out$grupo) next
+    out <- bind_rows(out, cand[i, ])
+    if (nrow(out) == n) break
+  }
+  out %>% mutate(posicion = seq_len(nrow(out))) %>% select(-firma)
+}
+top3 <- lapply(1:5, function(fe) {
+  filas <- ctx$fe == fe
+  elegir(colMeans(A_val[filas, ]), colMeans(A_tr[filas, ] - A_val[filas, ])) %>% mutate(fe = fe)
+})
+pasan <- sapply(1:5, function(fe) {
+  filas <- ctx$fe == fe
+  sum(colMeans(A_tr[filas, ] - A_val[filas, ]) <= umbral_sobreajuste)
+})
+stopifnot(all(sapply(top3, nrow) >= 1))
+data.frame(fold_externo = 1:5, configuraciones = nrow(configs), pasan_filtro = pasan,
+           elegidas = sapply(top3, nrow))
+```
+
+En cada fold externo pasan el filtro de sobreajuste entre `r min(pasan)` y `r max(pasan)` de las
+`r nrow(configs)` configuraciones.
+
+# Evaluación con los folds externos (paso 3)
+
+El top 3 de cada fold externo, entrenado con su train externo (base 1). El primero del top da el
+AUC de referencia: la estimación del procedimiento completo, porque en cada fold se elige solo con
+sus folds internos.
+
+```{r externos}
+top3_df <- bind_rows(top3)
+tareas_p3 <- lapply(seq_len(nrow(top3_df)), function(i)
+  list(tipo = "ext", cfg = cfg_de(top3_df$config[i]), fe = top3_df$fe[i], b = 1L))
+res_p3 <- ejecutar(tareas_p3)
+top3_df <- top3_df %>%
+  mutate(auc_test  = sapply(seq_along(res_p3), function(i) auc_rapido(y[fold == fe[i]], res_p3[[i]]$te)),
+         auc_train = sapply(seq_along(res_p3), function(i) auc_rapido(y[fold != fe[i]], res_p3[[i]]$tr)),
+         diferencia = auc_train - auc_test)
+
+referencia <- top3_df %>% filter(posicion == 1)
+referencia %>%
+  select(fold_externo = fe, config, nota_interna = nota, dif_interna = dif,
+         auc_test, auc_train, diferencia) %>%
+  kable(digits = 4, caption = "Primera configuración del top 3 de cada fold externo (base 1)")
+auc_ref <- referencia$auc_test
+```
+
+AUC de referencia (test externo, base 1): `r sprintf("%.4f ± %.4f", mean(auc_ref), sd(auc_ref))`.
+
+# Modelos finales (paso 4)
+
+Nota global: media de los 25 AUC de validación interna. Diferencia global: media de las 25
+diferencias train − validación. Misma regla que en cada fold externo, sin configuraciones con
+predicciones idénticas (mismos 25 AUC).
+
+```{r finales}
+nota_global <- colMeans(A_val)
+dif_global  <- colMeans(A_tr - A_val)
+firma       <- apply(round(A_val, 12), 2, paste, collapse = "|")
+finales <- elegir(nota_global, dif_global, firma) %>%
+  mutate(coincide_top3 = sapply(config, function(id) sum(sapply(top3, function(t) id %in% t$config))))
+stopifnot(nrow(finales) >= 1)
+if (nrow(finales) < n_finales)
+  cat("Solo", nrow(finales), "familias de pesos tienen configuraciones que pasan el filtro\n")
+cfg_fin <- lapply(setNames(finales$config, finales$config), cfg_de)
+
+finales %>%
+  transmute(posicion, config, pesos_variables = grupo, variables = paste0(conjunto, " (", n_vars, ")"),
+            nucleo, k, nota_global = nota, dif_global = dif,
+            coincide_top3 = paste(coincide_top3, "de 5")) %>%
+  kable(digits = 4, caption = "Hiperparámetros de los modelos finales")
+
+# Pesos de las variables con toda la base train (base 1)
+pesos_fin <- bind_rows(lapply(cfg_fin, function(cf) data.frame(
+  config = cf$id, variable = cf$vars,
+  peso = pesos_variables(D_tr[[1]], y, cf$vars, cf$pesos_var, cf$p)))) %>%
+  group_by(config) %>% mutate(peso_relativo = peso / max(peso)) %>% ungroup()
+pesos_fin %>% select(-peso) %>%
+  pivot_wider(names_from = config, values_from = peso_relativo) %>%
+  kable(digits = 3, caption = "Peso de cada variable en la distancia (relativo a la mayor)")
+```
+
+Modelo final 1: `r finales$config[1]` (nota global `r sprintf("%.4f", finales$nota[1])`), en el
+top 3 de `r finales$coincide_top3[1]` de los 5 folds externos.
+
+# Evaluación de los modelos finales con las 5 bases de MICE (paso 5)
+
+Cada modelo final se entrena con el train externo k en cada base de MICE; se promedian las
+probabilidades del test externo k y del train externo k (cada individuo incluido entre sus
+vecinos).
+
+```{r externos-5-bases}
+tareas_p5 <- unlist(lapply(finales$config, function(id) unlist(lapply(1:5, function(fe)
+  lapply(seq_along(D_tr), function(b) list(tipo = "ext", cfg = cfg_fin[[id]], fe = fe, b = b, id = id))),
+  recursive = FALSE)), recursive = FALSE)
+res_p5 <- ejecutar(tareas_p5)
+
+ev <- lapply(setNames(finales$config, finales$config), function(id) {
+  r <- list(oof = numeric(n_tr), tr = list(), oof_b1 = numeric(n_tr))
+  for (fe in 1:5) {
+    i <- which(vapply(tareas_p5, function(t) t$id == id && t$fe == fe, logical(1)))
+    i <- i[order(vapply(tareas_p5[i], `[[`, 1L, "b"))]
+    r$oof[fold == fe]    <- rowMeans(sapply(res_p5[i], `[[`, "te"))
+    r$oof_b1[fold == fe] <- res_p5[[i[1]]]$te
+    r$tr[[fe]]           <- rowMeans(sapply(res_p5[i], `[[`, "tr"))
+  }
+  r$auc_test  <- sapply(1:5, function(fe) auc_rapido(y[fold == fe], r$oof[fold == fe]))
+  r$auc_train <- sapply(1:5, function(fe) auc_rapido(y[fold != fe], r$tr[[fe]]))
+  r$dif <- mean(r$auc_train - r$auc_test)
+  r
+})
+rm(res_p5)
+
+auc_fold <- bind_rows(lapply(names(ev), function(id) data.frame(
+  config = id, fold = as.character(1:5), train = ev[[id]]$auc_train, test = ev[[id]]$auc_test))) %>%
+  mutate(diferencia = train - test)
+bind_rows(auc_fold,
+          auc_fold %>% group_by(config) %>% summarise(across(c(train, test, diferencia), mean)) %>%
+            mutate(fold = "media"),
+          auc_fold %>% group_by(config) %>% summarise(across(c(train, test, diferencia), sd)) %>%
+            mutate(fold = "sd")) %>%
+  mutate(config = factor(config, finales$config), fold = factor(fold, c(1:5, "media", "sd"))) %>%
+  arrange(config, fold) %>%
+  kable(digits = 4, caption = "AUC por fold externo, 5 bases de MICE promediadas")
+
+no_pasan <- names(ev)[sapply(ev, `[[`, "dif") > umbral_sobreajuste]
+if (length(no_pasan) > 0) cat("AVISO: diferencia train - test > 0.05 en", paste(no_pasan, collapse = ", "), "\n")
+
+data.frame(
+  auc = c("Referencia: primero del top de cada fold externo (base 1)",
+          paste("Modelo final", seq_len(nrow(finales)), "(5 bases):", finales$config)),
+  test_externo = c(sprintf("%.4f ± %.4f", mean(auc_ref), sd(auc_ref)),
+                   sapply(ev, function(r) sprintf("%.4f ± %.4f", mean(r$auc_test), sd(r$auc_test)))),
+  row.names = NULL) %>%
+  kable(caption = "AUC de test externo (media ± desviación de los 5 folds)")
+```
+
+Comprobación de sobreajuste: la diferencia media train − test va de
+`r sprintf("%.4f", min(sapply(ev, "[[", "dif")))` a `r sprintf("%.4f", max(sapply(ev, "[[", "dif")))`
+(`r if (length(no_pasan) == 0) "todos los modelos finales pasan el umbral de 0.05" else paste("no pasan:", paste(no_pasan, collapse = ", "))`).
+El AUC de los modelos finales puede ser algo optimista, porque la nota global usa los folds
+internos de todos los folds externos.
+
+# Comprobación de la implementación
+
+Probabilidades de `kknn` frente a la búsqueda de vecinos propia, con el modelo final 1 entrenado
+con el train externo 1 (base 1) y 500 individuos de su test externo. Las columnas en z con los
+pesos de las variables se pasan a `kknn` sin reescalar.
+
+```{r kknn}
+cf1 <- cfg_fin[[1]]
+fl1 <- filas_ctx(1, 0); q500 <- fl1$va[1:500]
+w1  <- pesos_variables(D_tr[[1]][fl1$tr, ], y[fl1$tr], cf1$vars, cf1$pesos_var, cf1$p)
+E1  <- espacio(D_tr[[1]][fl1$tr, ], D_tr[[1]][q500, ], cf1$vars, w1)
+fit_kknn <- kknn::kknn(divorced ~ ., train = data.frame(E1$tr, divorced = factor(y[fl1$tr])),
+                       test = data.frame(E1$q), k = cf1$k, distance = 2,
+                       kernel = cf1$nucleo, scale = FALSE)
+chk_kknn <- c(dif_maxima = max(abs(fit_kknn$prob[, "1"] - predecir(E1, y[fl1$tr], cf1$nucleo, cf1$k))))
+chk_kknn
+```
+
+Diferencia máxima con `kknn`: `r sprintf("%.1e", chk_kknn[["dif_maxima"]])`.
+
+# Diagnóstico de los modelos finales
+
+Predicciones de los folds externos con las 5 bases promediadas. Test = test externo; train =
+train externo, predicho por el mismo modelo.
+
+## Matrices de confusión y métricas
+
+Cortes 0.5 y Youden; el de Youden de cada fold externo se elige con las predicciones de test
+externo de los otros 4 folds.
+
+```{r metricas}
+youden <- function(yv, p) coords(roc(yv, p, levels = c(0, 1), direction = "<", quiet = TRUE),
+                                 "best", best.method = "youden", ret = "threshold",
+                                 transpose = TRUE)[1]
+met_fold <- function(yv, p, corte) {
+  pr <- as.integer(p >= corte)
+  vp <- sum(pr == 1 & yv == 1); fp <- sum(pr == 1 & yv == 0)
+  fn <- sum(pr == 0 & yv == 1); vn <- sum(pr == 0 & yv == 0)
+  data.frame(n = length(yv), VP = vp, FP = fp, FN = fn, VN = vn, AUC = auc_rapido(yv, p),
+             accuracy = (vp + vn) / length(yv), precision = vp / (vp + fp), recall = vp / (vp + fn),
+             especificidad = vn / (vn + fp), F1 = 2 * vp / (2 * vp + fp + fn))
+}
+metricas <- bind_rows(lapply(names(ev), function(id) bind_rows(lapply(1:5, function(fe) {
+  r <- ev[[id]]; c_y <- youden(y[fold != fe], r$oof[fold != fe])
+  bind_rows(lapply(c("0.5", "Youden"), function(ct) {
+    u <- if (ct == "0.5") 0.5 else c_y
+    bind_rows(met_fold(y[fold != fe], r$tr[[fe]], u) %>% mutate(conjunto = "train"),
+              met_fold(y[fold == fe], r$oof[fold == fe], u) %>% mutate(conjunto = "test")) %>%
+      mutate(config = id, fold = fe, corte = ct, valor_corte = u)
+  }))
+})))) %>%
+  relocate(config, corte, fold, conjunto, valor_corte) %>%
+  mutate(config = factor(config, finales$config), conjunto = factor(conjunto, c("train", "test")))
+
+# Matrices: test, suma de los 5 folds (cada individuo una vez); train, media por fold
+matrices <- metricas %>%
+  group_by(config, corte, conjunto) %>%
+  summarise(across(c(n, VP, FP, FN, VN), ~ ifelse(conjunto[1] == "test", sum(.x), mean(.x))),
+            .groups = "drop") %>%
+  mutate(across(c(VP, FP, FN, VN), ~ 100 * .x / n, .names = "{.col}_pct"))
+matrices %>% arrange(config, corte, conjunto) %>%
+  kable(digits = c(rep(0, 8), rep(2, 4)),
+        caption = "Matrices de confusión (VP, FP, FN, VN y % del total). Test: suma de los 5 folds; train: media por fold")
+
+pm <- function(x) sprintf("%.4f ± %.4f", mean(x), sd(x))
+metricas %>%
+  group_by(config, corte, conjunto) %>%
+  summarise(corte_medio = mean(valor_corte),
+            across(c(AUC, accuracy, precision, recall, especificidad, F1), pm), .groups = "drop") %>%
+  arrange(config, corte, conjunto) %>%
+  kable(digits = 3, caption = "Media ± desviación de los 5 folds externos")
+```
+
+<details>
+<summary>Métricas de cada fold</summary>
+
+```{r metricas-detalle}
+metricas %>% arrange(config, corte, fold, conjunto) %>% kable(digits = 4)
+```
+
+</details>
+
+```{r resumen-metricas, include = FALSE}
+m1 <- metricas %>% filter(config == finales$config[1], corte == "0.5", conjunto == "test")
+```
+
+Modelo final 1, corte 0.5, test externo: accuracy `r sprintf("%.3f", mean(m1$accuracy))`, recall
+`r sprintf("%.3f", mean(m1$recall))`, especificidad `r sprintf("%.3f", mean(m1$especificidad))`
+y F1 `r sprintf("%.3f", mean(m1$F1))`.
+
+## Curvas ROC
+
+Test: predicciones de los 5 test externos juntas. Train: predicciones de los 5 train externos.
+
+```{r roc, fig.height = 4}
+roc_df <- bind_rows(lapply(names(ev), function(id) {
+  r <- ev[[id]]
+  bind_rows(
+    { o <- roc(y, r$oof, levels = c(0, 1), direction = "<", quiet = TRUE)
+      data.frame(config = id, conjunto = "test", fpr = 1 - o$specificities, tpr = o$sensitivities) },
+    { o <- roc(unlist(lapply(1:5, function(fe) y[fold != fe])), unlist(r$tr),
+               levels = c(0, 1), direction = "<", quiet = TRUE)
+      data.frame(config = id, conjunto = "train", fpr = 1 - o$specificities, tpr = o$sensitivities) })
+})) %>% mutate(config = factor(config, finales$config))
+ggplot(roc_df, aes(fpr, tpr, colour = conjunto)) +
+  geom_path() + geom_abline(linetype = 2, colour = "grey60") +
+  facet_wrap(~ config) + coord_equal() +
+  labs(x = "1 - especificidad", y = "Sensibilidad", colour = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+```
+
+# Submissions (paso 6)
+
+Cada modelo final se entrena con toda la base train en las 5 bases de MICE y se promedian las
+probabilidades de `test.csv`. Formato de `sample_submission.csv`: cabecera `ID,divorced`, los
+9 001 ID en el orden de `test.csv` y probabilidades con 6 decimales.
+
+```{r submissions}
+tareas_fin <- unlist(lapply(finales$config, function(id) lapply(seq_along(D_tr), function(b)
+  list(tipo = "fin", cfg = cfg_fin[[id]], b = b, id = id))), recursive = FALSE)
+res_fin <- ejecutar(tareas_fin)
+id_fin  <- vapply(tareas_fin, `[[`, "", "id")
+P_test  <- lapply(setNames(finales$config, finales$config), function(id) {
+  P <- do.call(cbind, res_fin[id_fin == id]); colnames(P) <- paste0("base", seq_len(ncol(P))); P
+})
+p_test <- lapply(P_test, rowMeans)
+
+escribir_sub <- function(p, fichero) {
+  stopifnot(length(p) == length(ids_test), !anyNA(p), all(p >= 0 & p <= 1))
+  sub <- data.frame(ID = ids_test, divorced = p)[match(as.character(test_csv$ID), ids_test), ]
+  f <- file.path(dir_salida, fichero)
+  writeLines(c("ID,divorced", paste0(sub$ID, ",", sprintf("%.6f", sub$divorced))), f)
+  chk <- read.csv(f, colClasses = c("character", "numeric"))
+  lineas <- readLines(f)
+  stopifnot(identical(names(chk), c("ID", "divorced")), nrow(chk) == 9001,
+            identical(chk$ID, as.character(test_csv$ID)), !anyDuplicated(chk$ID),
+            !anyNA(chk$divorced), all(chk$divorced >= 0 & chk$divorced <= 1),
+            max(abs(chk$divorced - p[match(chk$ID, ids_test)])) < 1e-6,
+            lineas[1] == "ID,divorced", all(grepl("^[^,]+,[01]\\.[0-9]{6}$", lineas[-1])))
+  f
+}
+unlink(list.files(dir_salida, pattern = "^submission_knn.*\\.csv$", full.names = TRUE))
+tabla_sub <- bind_rows(lapply(seq_along(p_test), function(i) {
+  id <- finales$config[i]
+  data.frame(fichero = basename(escribir_sub(p_test[[id]], sprintf("submission_knn_top%d_%s.csv", i, id))),
+             auc_test_externo = mean(ev[[id]]$auc_test), media_p = mean(p_test[[id]]),
+             cor_con_top1 = cor(p_test[[id]], p_test[[1]]),
+             cor_entre_bases_min = min(cor(P_test[[id]])))
+}))
+kable(tabla_sub, digits = 4, caption = "media_p y correlaciones: probabilidades de test.csv")
+```
+
+## Distribución de las probabilidades de test.csv
+
+```{r distribucion, fig.height = 4}
+dist_df <- bind_rows(lapply(names(ev), function(id) bind_rows(
+  data.frame(config = id, conjunto = "test externo (folds)", p = ev[[id]]$oof),
+  data.frame(config = id, conjunto = "test.csv", p = p_test[[id]])))) %>%
+  mutate(config = factor(config, finales$config))
+dist_df %>% group_by(config, conjunto) %>%
+  summarise(media = mean(p), mediana = median(p), q1 = quantile(p, 0.25), q3 = quantile(p, 0.75),
+            .groups = "drop") %>%
+  kable(digits = 3)
+ggplot(dist_df, aes(p, colour = conjunto)) + geom_density() + facet_wrap(~ config) +
+  labs(x = "Probabilidad de divorcio", y = "Densidad", colour = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+```
+
+# Guardar resultados
+
+```{r guardar}
+resultados <- list(
+  fecha = Sys.time(),
+  configuracion = list(semilla = semilla, k_grid = k_grid, nucleos = nuc_eucl,
+                       conjuntos = conjuntos, n_muestra_train = n_muestra_train,
+                       umbral_sobreajuste = umbral_sobreajuste, n_finales = n_finales,
+                       version_codigo = version_codigo),
+  configuraciones = configs, particiones = ctx,
+  auc_validacion_interna = A_val, auc_train_interno = A_tr, pesos_internos = pesos_int,
+  nota_global = nota_global, dif_global = dif_global,
+  top3_fold = top3_df, auc_referencia = auc_ref,
+  finales = finales, pesos_finales = pesos_fin,
+  auc_fold = auc_fold, comprobacion_kknn = chk_kknn,
+  metricas_fold = metricas, matrices = matrices,
+  oof_externo = data.frame(ID = base[[var_id]][es_tr], divorced = y, fold = fold,
+                           sapply(ev, `[[`, "oof"), check.names = FALSE),
+  test_bases = lapply(P_test, function(P) data.frame(ID = ids_test, P)),
+  submissions = tabla_sub,
+  sesion = sessionInfo())
+saveRDS(resultados, file.path(dir_salida, "06_resultados_knn.rds"))
+```
