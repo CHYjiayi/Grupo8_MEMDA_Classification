@@ -1,0 +1,1174 @@
+---
+title: "SuperLearner"
+subtitle: "MEMDA, Grupo 8"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 9, fig.height = 5)
+```
+
+# Objetivo y diseño
+
+SuperLearner combina las probabilidades de varios modelos (aprendices) en una media ponderada. Los
+pesos son ≥ 0, suman 1 y se calculan con las predicciones de validación cruzada de cada aprendiz
+(matriz `Z`: la probabilidad de cada matrimonio predicha por un modelo que no lo ha visto).
+
+- **Aprendices:** los modelos finales del grupo (logística, kNN, naive Bayes, CART, random forest,
+  bagging y SVM) y los del script de SuperLearner: librería base y ampliada, *screening*,
+  `create.Learner()` y XGBoost. La red neuronal solo se calcula como posible mejora; no se exporta.
+- **Pesos:** `method.NNLS` (*non-negative least squares*, mínimos cuadrados no negativos: los pesos ≥ 0
+  que minimizan el error cuadrático entre la probabilidad combinada y `divorced`; es el método por
+  defecto) y `method.AUC` (los pesos que maximizan el AUC).
+- **Validación anidada estricta:** 5 folds externos y, dentro de cada train externo, 5 folds
+  internos. Base 1 de MICE para entrenar y elegir.
+- **Paso 1.** Cada aprendiz se entrena con `SuperLearner()` en cada train externo: su columna de `Z`
+  (folds internos) y sus predicciones con todo el train externo.
+- **Paso 2.** Combinaciones de 1 a `tam_max` aprendices y bibliotecas. Los pesos se calculan con `Z`,
+  sin volver a entrenar.
+- **Nota interna:** AUC en cada fold interno con los pesos calculados con los otros 4; media de los
+  5 (nota del fold) o de los 25 (nota global).
+- **Regla de decisión:** diferencia (AUC en el train externo − nota interna) > 0.05 → descartada.
+  Orden por nota; empate a 5 decimales: menos aprendices con peso, menos aprendices en la
+  combinación, NNLS antes que AUC. Las que dan las mismas predicciones cuentan una vez. Top 3 de
+  cada fold externo (AUC de referencia) y top 3 global (modelos finales).
+- **Modelo extra:** `logit_M4 + ksvm + earth`, con la logística M4 (menos coeficientes). Se exporta
+  igual que los modelos finales.
+- **Modelos finales con 5 bases:** pesos de la base 1, aprendices reentrenados en cada base y media
+  de las probabilidades. Submissions: lo mismo con toda la base train.
+
+# Configuración
+
+```{r configuracion}
+semilla            <- 123
+tam_max            <- 4        # combinaciones exhaustivas de 1 a 4 aprendices (NNLS)
+n_auc              <- 8        # en cada fold externo, las 8 mejores combinaciones NNLS se prueban con method.AUC
+n_top              <- 3        # top de cada fold y modelos finales
+umbral_sobreajuste <- 0.05
+decimales_empate   <- 5
+n_bases            <- 5        # bases de MICE de los modelos finales
+n_procesos         <- 4        # procesos en paralelo (8 GB de RAM)
+tam_bloque         <- 2000     # combinaciones por tarea en el paso 2
+modelos_extra      <- c(sl_M4 = "NNLS logit_M4 + ksvm + earth")   # se exportan además del top 3
+version_codigo     <- "sl_v1"
+```
+
+# Librerías y datos
+
+```{r librerias}
+# install.packages(c("SuperLearner", "cvAUC", "nnls", "ranger", "arm", "ipred", "glmnet", "kernlab",
+#                    "earth", "gbm", "xgboost", "nnet", "e1071", "rpart", "FNN", "naivebayes",
+#                    "pROC", "dplyr", "tidyr", "ggplot2", "knitr"))
+library(SuperLearner)
+library(pROC)
+library(dplyr)
+library(ggplot2)
+library(knitr)
+library(splines)
+library(parallel)
+env_trabajo <- environment()
+
+# Paquetes que usan los aprendices: se comprueba que cargan antes de empezar
+necesarios <- c("SuperLearner", "cvAUC", "nnls", "ranger", "arm", "ipred", "glmnet", "kernlab", "earth", "gbm",
+                "nnet", "e1071", "rpart", "FNN", "tidyr")
+faltan <- necesarios[!sapply(necesarios, requireNamespace, quietly = TRUE)]
+if (length(faltan) > 0) stop("Faltan paquetes o no se pueden cargar: ", paste(faltan, collapse = ", "))
+```
+
+```{r datos}
+dir_datos  <- file.path("..", "datos")
+dir_folds  <- file.path("..", "KNN", "modelos_knn")
+dir_salida <- "modelos_sl"
+dir.create(dir_salida, showWarnings = FALSE)
+
+base      <- as.data.frame(readRDS(file.path(dir_datos, "03_datos_outliers.rds")))   # base 1 de MICE
+mice5     <- lapply(readRDS(file.path(dir_datos, "02_mice_bases.rds")), as.data.frame)
+info_feat <- readRDS(file.path(dir_datos, "04_info_feature.rds"))
+lin       <- as.data.frame(readRDS(file.path(dir_datos, "04_feature_lineal.rds")))
+completa  <- as.data.frame(readRDS(file.path(dir_datos, "04_feature_completa.rds")))
+dist      <- as.data.frame(readRDS(file.path(dir_datos, "04_feature_distancias.rds")))
+folds_df  <- readRDS(file.path(dir_folds, "06_folds_estratificados.rds"))
+folds_an  <- readRDS(file.path(dir_folds, "06_folds_anidados.rds"))
+test_csv  <- read.csv(file.path(dir_datos, "test.csv"))
+
+var_id      <- "ID"
+predictoras <- setdiff(names(base), c("conjunto", var_id, "divorced"))
+var_ord     <- c("marriage_number", "education_level", "religious_attendance")
+var_bin     <- setdiff(predictoras[sapply(base[predictoras], is.factor)], var_ord)
+dinamica    <- names(info_feat$parametros$dinamica_z$media)
+
+es_tr   <- base$conjunto == "train"
+idx_tr  <- which(es_tr)
+idx_te  <- which(!es_tr)
+y       <- as.integer(as.character(base$divorced[idx_tr]))
+fold    <- folds_df$fold[match(base[[var_id]][idx_tr], folds_df$ID)]
+interno <- as.matrix(folds_an[match(base[[var_id]][idx_tr], folds_an$ID), paste0("interno_", 1:5)])
+
+igual <- function(a, b) all(as.character(a) == as.character(b))
+stopifnot(
+  nrow(base) == 45000, length(idx_tr) == 35999, length(predictoras) == 21, all(y %in% 0:1),
+  !anyNA(fold), setequal(fold, 1:5), length(mice5) == 5,
+  all(sapply(mice5, function(b) identical(b[[var_id]], base[[var_id]]))),
+  all(sapply(predictoras, function(v) igual(mice5[[1]][[v]], base[[v]]))),
+  all(sapply(mice5, function(b) !anyNA(b[predictoras]))),
+  all(sapply(base[var_bin], function(x) levels(x)[1] == "No")),
+  all(sapply(1:5, function(k) all(is.na(interno[fold == k, k])) && all(interno[fold != k, k] %in% 1:5))),
+  setequal(base[[var_id]][idx_te], test_csv$ID))
+
+n_tr       <- length(y)
+filas_pred <- c(idx_tr, idx_te)            # filas que predice cada aprendiz: train y test.csv
+pos_te     <- n_tr + seq_along(idx_te)     # posición de test.csv dentro de filas_pred
+ids_test   <- as.character(base[[var_id]][idx_te])
+c(train = n_tr, test_csv = length(idx_te))
+```
+
+# Preparación
+
+## Matriz de predictores común
+
+Una sola matriz con todas las columnas que usan los aprendices: las 21 originales (binarias 0/1,
+ordinales como entero), las ordinales en dummies, las transformaciones de la logística (log, spline
+de la edad, bisagra en 4 años, interacción), Box-Cox en `years_married` (kNN y naive Bayes) y las
+11 variables nuevas (árboles). Los parámetros son los de la ingeniería de variables (train de la base
+1) y se aplican igual a las 5 bases. Cada aprendiz toma sus columnas con su función `screen`.
+
+```{r matriz-x}
+codificar <- function(b) {
+  d <- as.data.frame(b)[predictoras]
+  for (v in var_bin) d[[v]] <- as.integer(d[[v]] != "No")
+  for (v in var_ord) d[[v]] <- as.integer(d[[v]])
+  d
+}
+d1 <- codificar(base)[base$conjunto == "train", ]
+par_x <- list(corte = info_feat$formas$corte_bisagra, lambda = info_feat$parametros$lambda_years_distancias,
+              nudos = attributes(ns(d1$age_at_marriage, df = 4))[c("knots", "Boundary.knots")],
+              dz = info_feat$parametros$dinamica_z, pca = info_feat$parametros$pca_dinamica,
+              media_mn = mean(d1$marriage_number), media_edad = mean(d1$age_at_marriage),
+              q_contempt = unname(quantile(d1$contempt, 0.75)),
+              q_repair = unname(quantile(d1$repair_attempt_success, 0.25)))
+
+construir_X <- function(b, p = par_x) {
+  d <- codificar(b)
+  Z <- sapply(dinamica, function(v) {
+    x <- if (v == "positive_negative_ratio") log(d[[v]]) else d[[v]]
+    (x - p$dz$media[[v]]) / p$dz$sd[[v]]
+  })
+  dum <- do.call(cbind, lapply(var_ord, function(v) {
+    niv <- 2:nlevels(base[[v]])
+    m <- sapply(niv, function(l) as.integer(d[[v]] == l)); colnames(m) <- paste0(v, "_", niv); m
+  }))
+  sp <- ns(d$age_at_marriage, knots = p$nudos$knots, Boundary.knots = p$nudos$Boundary.knots)
+  colnames(sp) <- paste0("age_at_marriage_spline", 1:4)
+  data.frame(d, dum, sp,
+    log_household_income_usd    = log(d$household_income_usd),
+    log_positive_negative_ratio = log(d$positive_negative_ratio),
+    bc_years_married            = (d$years_married^p$lambda - 1) / p$lambda,
+    years_married_hasta4        = pmin(d$years_married, p$corte),
+    years_married_desde4        = pmax(d$years_married - p$corte, 0),
+    int_matrimonio_x_edad       = (d$marriage_number - p$media_mn) * (d$age_at_marriage - p$media_edad),
+    jinetes                     = d$criticism + d$contempt + d$defensiveness + d$stonewalling,
+    interacciones               = d$conflict_frequency_weekly + d$shared_activities_weekly,
+    edad_final                  = d$age_at_marriage + d$years_married,
+    indice_conflicto            = rowMeans(sweep(Z, 2, p$dz$signo_indice[dinamica], "*")),
+    pc1_dinamica                = as.vector(Z %*% p$pca[dinamica]),
+    conflictos_por_actividad    = d$conflict_frequency_weekly / (d$shared_activities_weekly + 1),
+    log_ingresos_persona        = log(d$household_income_usd / (2 + d$n_children)),
+    hijos_por_anio              = d$n_children / d$years_married,
+    prop_vida_casado            = d$years_married / (d$age_at_marriage + d$years_married),
+    hijo_previo_sin_hijos       = as.integer(d$child_before_marriage == 1 & d$n_children == 0),
+    desprecio_sin_reparacion    = as.integer(d$contempt > p$q_contempt & d$repair_attempt_success < p$q_repair))
+}
+X_bases <- lapply(mice5, construir_X)
+X1 <- X_bases[[1]]
+
+# Aplicada a la base 1 reproduce las bases de la ingeniería de variables
+dif_x <- c(lineal     = max(sapply(info_feat$variables$lineal, function(v) max(abs(X1[[v]] - lin[[v]])))),
+           completa   = max(sapply(intersect(info_feat$variables$completa, names(X1)),
+                                   function(v) max(abs(X1[[v]] - completa[[v]])))),
+           distancias = max(sapply(info_feat$variables$distancias, function(v) max(abs(X1[[v]] - dist[[v]])))))
+stopifnot(all(dif_x < 1e-8), all(sapply(X_bases, function(x) !anyNA(x) && ncol(x) == ncol(X1))))
+rm(mice5, lin, completa, dist, d1)
+dif_x
+```
+
+**Resultado:** `r ncol(X1)` columnas; con la base 1 reproduce `04_feature_lineal`,
+`04_feature_completa` y `04_feature_distancias` (diferencia máxima `r sprintf("%.1e", max(dif_x))`).
+
+## Variables de cada aprendiz
+
+```{r columnas}
+v18      <- setdiff(predictoras, c(info_feat$eliminadas, "religious_attendance"))
+nuevas11 <- c("jinetes", "interacciones", "edad_final", "indice_conflicto", "pc1_dinamica",
+              "conflictos_por_actividad", "log_ingresos_persona", "hijos_por_anio", "prop_vida_casado",
+              "hijo_previo_sin_hijos", "desprecio_sin_reparacion")
+a_dist <- function(v) ifelse(v %in% c("household_income_usd", "positive_negative_ratio"), paste0("log_", v),
+                             ifelse(v == "years_married", "bc_years_married", v))
+cols <- list(
+  prof    = c(setdiff(predictoras, var_ord), grep("_[0-9]$", names(X1), value = TRUE)),  # como model.matrix()
+  logit1  = setdiff(info_feat$variables$lineal, "years_married_hasta4"),                 # B1 con bisagra plana
+  logitM4 = c(setdiff(v18, c("age_at_marriage", "years_married", "household_income_usd", "positive_negative_ratio")),
+              "log_household_income_usd", "log_positive_negative_ratio", "years_married_desde4",
+              paste0("age_at_marriage_spline", 1:4), "prop_vida_casado"),
+  S18     = v18,
+  S29     = c(v18, nuevas11),
+  knn     = a_dist(v18),
+  nb      = a_dist(setdiff(predictoras, info_feat$eliminadas)))
+stopifnot(all(unlist(cols) %in% names(X1)), lengths(cols)[c("prof", "logit1", "logitM4", "S18", "S29", "knn", "nb")] ==
+            c(27, 28, 22, 18, 29, 18, 19))
+
+# Funciones screen: devuelven qué columnas usa cada aprendiz
+screen.prof    <- function(X, ...) names(X) %in% cols$prof
+# logit3: las de logit1 con years_married en lugar de la bisagra en 4 (SL.logit_plana3 crea la bisagra en 3)
+screen.logit3  <- function(X, ...) names(X) %in% c(setdiff(cols$logit1, "years_married_desde4"), "years_married")
+screen.logitM4 <- function(X, ...) names(X) %in% cols$logitM4
+screen.S18     <- function(X, ...) names(X) %in% cols$S18
+screen.S29     <- function(X, ...) names(X) %in% cols$S29
+screen.knn     <- function(X, ...) names(X) %in% cols$knn
+screen.nb      <- function(X, ...) names(X) %in% cols$nb
+# screen.glmnet y screen.corP del paquete, aplicadas a las columnas de prof
+screen_dentro <- function(scr, Y, X, family, obsWeights, id, ...) {
+  w <- names(X) %in% cols$prof
+  s <- scr(Y = Y, X = X[, w, drop = FALSE], family = family, obsWeights = obsWeights, id = id, ...)
+  out <- rep(FALSE, ncol(X)); out[which(w)[s]] <- TRUE; out
+}
+screen.glmnet_prof <- function(Y, X, family, obsWeights, id, ...) screen_dentro(screen.glmnet, Y, X, family, obsWeights, id)
+screen.corP_prof   <- function(Y, X, family, obsWeights, id, ...) screen_dentro(screen.corP, Y, X, family, obsWeights, id)
+
+cols_tabla <- c(list(logit3 = sub("years_married$", "years_married_desde3", names(X1)[screen.logit3(X1)])),
+                cols[names(cols) != "logit1"])
+data.frame(screen = names(cols_tabla), n = lengths(cols_tabla), columnas = sapply(cols_tabla, paste, collapse = ", "),
+           row.names = NULL) %>%
+  kable()
+```
+
+# Aprendices
+
+## Wrappers de los modelos del grupo
+
+Mismo formato que `SL.mi_xgb`: entrenan con `X`, predicen `newX` y devuelven `pred` y `fit`, con su
+función `predict`. Reproducen los modelos finales de cada Rmd.
+
+```{r wrappers}
+# Logística top 01: B1 con bisagra plana desde 3 años (la columna se crea a partir de years_married)
+a_plana3 <- function(d) { d$years_married_desde3 <- pmax(d$years_married - 3, 0); d$years_married <- NULL; d }
+SL.logit_plana3 <- function(Y, X, newX, family, obsWeights, ...) {
+  out <- SL.glm(Y, a_plana3(X), a_plana3(newX), family, obsWeights)
+  fit <- list(object = out$fit$object)
+  class(fit) <- "SL.logit_plana3"
+  list(pred = out$pred, fit = fit)
+}
+predict.SL.logit_plana3 <- function(object, newdata, ...)
+  predict(object$object, newdata = a_plana3(newdata), type = "response")
+
+# kNN: euclídea en z, pesos |beta| de una logística a las variables, núcleo triangular
+SL.knn_grupo <- function(Y, X, newX, family, obsWeights, k = 751, ...) {
+  X <- as.matrix(X); m <- colMeans(X); s <- apply(X, 2, sd)
+  Z <- scale(X, m, s)
+  beta <- abs(suppressWarnings(glm.fit(cbind(1, Z), Y, family = binomial()))$coefficients[-1])
+  f <- sqrt(beta / sum(beta) * ncol(X))
+  fit <- list(Xz = sweep(Z, 2, f, "*"), Y = Y, m = m, s = s, f = f, k = k)
+  class(fit) <- "SL.knn_grupo"
+  list(pred = predict(fit, newX), fit = fit)
+}
+predict.SL.knn_grupo <- function(object, newdata, ...) {
+  Q <- sweep(scale(as.matrix(newdata), object$m, object$s), 2, object$f, "*"); k <- object$k
+  unlist(lapply(split(seq_len(nrow(Q)), ceiling(seq_len(nrow(Q)) / 4000)), function(b) {
+    nn <- FNN::get.knnx(object$Xz, Q[b, , drop = FALSE], k = k + 1, algorithm = "brute")
+    u  <- nn$nn.dist[, 1:k, drop = FALSE] / pmax(nn$nn.dist[, k + 1], 1e-6)
+    w  <- 1 - pmin(pmax(u, 1e-6), 1 - 1e-6)
+    rowSums(w * matrix(object$Y[nn$nn.index[, 1:k]], ncol = k)) / rowSums(w)
+  }), use.names = FALSE)
+}
+
+# Naive Bayes kernel: binarias y ordinales como factor
+factores_nb <- intersect(cols$nb, c(var_bin, var_ord))
+niveles_nb  <- lapply(setNames(factores_nb, factores_nb), function(v) sort(unique(X1[[v]])))
+a_factor_nb <- function(d) { for (v in intersect(names(d), factores_nb)) d[[v]] <- factor(d[[v]], levels = niveles_nb[[v]]); d }
+SL.nb_grupo <- function(Y, X, newX, family, obsWeights, adjust = 4, ...) {
+  fit <- list(object = naivebayes::naive_bayes(x = a_factor_nb(X), y = factor(Y, levels = 0:1),
+                                               usekernel = TRUE, adjust = adjust, laplace = 0))
+  class(fit) <- "SL.nb_grupo"
+  list(pred = predict(fit, newX), fit = fit)
+}
+predict.SL.nb_grupo <- function(object, newdata, ...)
+  predict(object$object, newdata = a_factor_nb(newdata), type = "prob")[, "1"]
+
+# CART: árbol con cp = 0 y poda con el cp elegido
+SL.cart_grupo <- function(Y, X, newX, family, obsWeights, cp = 1.86e-05, ...) {
+  arbol <- rpart::rpart(divorced ~ ., data = data.frame(X, divorced = factor(Y, levels = 0:1)), method = "class",
+                        parms = list(split = "information"),
+                        control = rpart::rpart.control(cp = 0, minbucket = 20, minsplit = 60, maxdepth = 8, xval = 0))
+  fit <- list(object = rpart::prune(arbol, cp = cp))
+  class(fit) <- "SL.cart_grupo"
+  list(pred = predict(fit, newX), fit = fit)
+}
+predict.SL.cart_grupo <- function(object, newdata, ...) predict(object$object, newdata = newdata, type = "prob")[, "1"]
+
+# Random forest y bagging (ranger)
+SL.rf_grupo <- function(Y, X, newX, family, obsWeights, mtry = 11, min.node.size = 80, splitrule = "extratrees", ...) {
+  args <- list(x = X, y = factor(Y, levels = 0:1), num.trees = 500, mtry = min(mtry, ncol(X)),
+               min.node.size = min.node.size, splitrule = splitrule, probability = TRUE, num.threads = 1)
+  if (splitrule == "extratrees") args$num.random.splits <- 1
+  fit <- list(object = do.call(ranger::ranger, args))
+  class(fit) <- "SL.rf_grupo"
+  list(pred = predict(fit, newX), fit = fit)
+}
+predict.SL.rf_grupo <- function(object, newdata, ...) predict(object$object, data = newdata, num.threads = 1)$predictions[, "1"]
+
+# SVM radial (e1071), probabilidades de Platt
+SL.svm_grupo <- function(Y, X, newX, family, obsWeights, cost = 50, gamma = 0.001, ...) {
+  fit <- list(object = e1071::svm(x = as.matrix(X), y = factor(Y, levels = 0:1), kernel = "radial", cost = cost,
+                                  gamma = gamma, scale = TRUE, probability = TRUE, cachesize = 100))
+  class(fit) <- "SL.svm_grupo"
+  list(pred = predict(fit, newX), fit = fit)
+}
+predict.SL.svm_grupo <- function(object, newdata, ...)
+  attr(predict(object$object, as.matrix(newdata), probability = TRUE), "probabilities")[, "1"]
+
+# gbm como SL.gbm, con n.cores = 1: su validación interna no abre más procesos (8 GB de RAM)
+SL.gbm_grupo <- function(Y, X, newX, family, obsWeights, gbm.trees = 1000, interaction.depth = 2, shrinkage = 0.01, ...) {
+  m <- gbm::gbm(Y ~ ., data = data.frame(X, Y = Y), distribution = "bernoulli", n.trees = gbm.trees,
+                interaction.depth = interaction.depth, shrinkage = shrinkage, cv.folds = 5, weights = obsWeights,
+                keep.data = TRUE, verbose = FALSE, n.cores = 1)
+  fit <- list(object = m, n.trees = gbm::gbm.perf(m, method = "cv", plot.it = FALSE))
+  class(fit) <- "SL.gbm_grupo"
+  list(pred = predict(fit, newX), fit = fit)
+}
+predict.SL.gbm_grupo <- function(object, newdata, ...)
+  predict(object$object, newdata = newdata, n.trees = object$n.trees, type = "response")
+```
+
+## Wrappers del script de SuperLearner
+
+`SL.mi_xgb` es el del script (se añade `nthread = 1` porque se ejecuta en paralelo). `SL.nnet_z`
+estandariza las variables antes de `SL.nnet`, porque la red no converge con los ingresos en dólares.
+
+```{r wrappers-script}
+SL.mi_xgb <- function(Y, X, newX, family, obsWeights, ...) {
+  params <- list(eta = 0.03, max_depth = 2, gamma = 0.5, colsample_bytree = 0.7,
+                 min_child_weight = 5, subsample = 0.7, verbosity = 0, nthread = 1)
+  if (family$family == "binomial") {
+    params$objective <- "binary:logistic"
+  } else {
+    params$objective <- "reg:squarederror"
+  }
+  dtrain <- xgboost::xgb.DMatrix(data = as.matrix(X), label = Y, weight = obsWeights)
+  fit <- xgboost::xgb.train(params = params, data = dtrain, nrounds = 150)
+  dtest <- xgboost::xgb.DMatrix(data = as.matrix(newX))
+  pred <- predict(fit, newdata = dtest)
+  out <- list(pred = pred, fit = list(object = fit))
+  class(out$fit) <- "SL.mi_xgb"
+  return(out)
+}
+predict.SL.mi_xgb <- function(object, newdata, ...) {
+  dtest <- xgboost::xgb.DMatrix(data = as.matrix(newdata))
+  predict(object$object, newdata = dtest)
+}
+
+SL.nnet_z <- function(Y, X, newX, family, obsWeights, size = 2, ...) {
+  m <- colMeans(X); s <- apply(X, 2, sd); s[s == 0] <- 1
+  out <- SL.nnet(Y, as.data.frame(scale(X, m, s)), as.data.frame(scale(newX, m, s)), family, obsWeights, size = size)
+  fit <- list(object = out$fit$object, m = m, s = s)
+  class(fit) <- "SL.nnet_z"
+  list(pred = out$pred, fit = fit)
+}
+predict.SL.nnet_z <- function(object, newdata, ...)
+  predict(object$object, newdata = as.data.frame(scale(newdata, object$m, object$s)), type = "raw")
+```
+
+## Variantes con `create.Learner()`
+
+```{r create-learner}
+rf_top1  <- create.Learner("SL.rf_grupo", params = list(mtry = 11, min.node.size = 80, splitrule = "extratrees"), name_prefix = "SL.rf_top1")
+rf_top2  <- create.Learner("SL.rf_grupo", params = list(mtry = 4, min.node.size = 80, splitrule = "extratrees"), name_prefix = "SL.rf_top2")
+bagging  <- create.Learner("SL.rf_grupo", params = list(mtry = 18, min.node.size = 80, splitrule = "gini"), name_prefix = "SL.bagging")
+glmnet_v <- create.Learner("SL.glmnet", tune = list(alpha = c(0, 0.5)))
+gbm_v    <- create.Learner("SL.gbm_grupo", tune = list(interaction.depth = c(2, 4)))
+nnet_v   <- create.Learner("SL.nnet_z", tune = list(size = c(2, 5)))
+```
+
+## Lista de aprendices
+
+```{r aprendices}
+apr <- function(id, algoritmo, screen, origen, descripcion, lento = FALSE, red = FALSE, paquete = NA)
+  data.frame(id, algoritmo, screen, origen, descripcion, lento, red, paquete, base = algoritmo)
+aprendices <- rbind(
+  apr("logit_plana3", "SL.logit_plana3", "screen.logit3", "Grupo", "Logística top 01: B1 con bisagra plana desde 3 años (28 columnas)"),
+  apr("logit_M4", "SL.glm", "screen.logitM4", "Grupo", "Logística top 03: M4 (22 columnas)"),
+  apr("knn", "SL.knn_grupo", "screen.knn", "Grupo", "kNN: euclídea en z, pesos |beta|, triangular, k = 751"),
+  apr("nb", "SL.nb_grupo", "screen.nb", "Grupo", "Naive Bayes kernel, adjust = 4, 19 variables", paquete = "naivebayes"),
+  apr("cart", "SL.cart_grupo", "screen.S29", "Grupo", "CART: entropía, minbucket 20, maxdepth 8, cp = 1.86e-05"),
+  apr("rf_top1", rf_top1$names, "screen.S29", "Grupo", "Random forest: extratrees, mtry 11, hoja 80, S29"),
+  apr("rf_top2", rf_top2$names, "screen.S18", "Grupo", "Random forest: extratrees, mtry 4, hoja 80, S18"),
+  apr("bagging", bagging$names, "screen.S18", "Grupo", "Bagging: mtry = 18 (todas), Gini, hoja 80"),
+  apr("svm", "SL.svm_grupo", "screen.S18", "Grupo", "SVM radial, C = 50, gamma = 0.001", lento = TRUE),
+  apr("glm", "SL.glm", "screen.prof", "Script: base", "Regresión logística"),
+  apr("bayesglm", "SL.bayesglm", "screen.prof", "Script: base", "Regresión logística bayesiana"),
+  apr("ranger", "SL.ranger", "screen.prof", "Script: base", "Random forest por defecto (hoja 1)"),
+  apr("ipredbagg", "SL.ipredbagg", "screen.prof", "Script: base", "Bagging de árboles (ipred)"),
+  apr("glmnet_lasso", "SL.glmnet", "screen.prof", "Script: ampliada", "glmnet, alpha = 1 (LASSO)"),
+  apr("glmnet_ridge", glmnet_v$names[1], "screen.prof", "Script: create.Learner", "glmnet, alpha = 0 (ridge)"),
+  apr("glmnet_en", glmnet_v$names[2], "screen.prof", "Script: create.Learner", "glmnet, alpha = 0.5 (elastic net)"),
+  apr("ksvm", "SL.ksvm", "screen.prof", "Script: ampliada", "SVM kernel gaussiano (kernlab), C = 1", lento = TRUE),
+  apr("earth", "SL.earth", "screen.prof", "Script: ampliada", "MARS (earth), grado 2"),
+  apr("gbm_d2", gbm_v$names[1], "screen.prof", "Script: create.Learner", "gbm: 1000 árboles, shrinkage 0.01, profundidad 2"),
+  apr("gbm_d4", gbm_v$names[2], "screen.prof", "Script: create.Learner", "gbm: 1000 árboles, shrinkage 0.01, profundidad 4"),
+  apr("xgb", "SL.mi_xgb", "screen.S29", "Script: wrapper propio", "XGBoost anti-sobreajuste del script, S29", paquete = "xgboost"),
+  apr("glm_scr", "SL.glm", "screen.glmnet_prof", "Script: screening", "Logística con las variables de screen.glmnet"),
+  apr("ranger_scr", "SL.ranger", "screen.corP_prof", "Script: screening", "Random forest con las variables de screen.corP"),
+  apr("nnet2", nnet_v$names[1], "screen.prof", "Script: red neuronal", "nnet, 2 neuronas (solo como mejora futura)", red = TRUE),
+  apr("nnet5", nnet_v$names[2], "screen.prof", "Script: red neuronal", "nnet, 5 neuronas (solo como mejora futura)", red = TRUE))
+
+# Función de base y parámetros de create.Learner (forman parte de la clave de la caché)
+variantes <- list(list(rf_top1, "SL.rf_grupo"), list(rf_top2, "SL.rf_grupo"), list(bagging, "SL.rf_grupo"),
+                  list(glmnet_v, "SL.glmnet"), list(gbm_v, "SL.gbm_grupo"), list(nnet_v, "SL.nnet_z"))
+for (v in variantes) for (i in seq_along(v[[1]]$names)) {
+  gr <- v[[1]]$grid
+  g <- if (is.data.frame(gr) && nrow(gr) > 0) as.list(gr[i, , drop = FALSE]) else list()
+  fila <- aprendices$algoritmo == v[[1]]$names[i]
+  aprendices$base[fila] <- v[[2]]
+  aprendices$parametros[fila] <- paste(deparse(c(g, v[[1]]$params)), collapse = "")
+}
+aprendices$parametros[is.na(aprendices$parametros)] <- ""
+
+disponible <- is.na(aprendices$paquete) | sapply(aprendices$paquete, function(p) is.na(p) || requireNamespace(p, quietly = TRUE))
+if (any(!disponible)) warning("Sin el paquete: ", paste(aprendices$id[!disponible], collapse = ", "))
+aprendices <- aprendices[disponible, ]
+rownames(aprendices) <- aprendices$id
+ids <- aprendices$id
+kable(aprendices[c("id", "origen", "descripcion", "algoritmo", "screen")], row.names = FALSE)
+```
+
+**Resultado:** `r length(ids)` aprendices (`r sum(aprendices$origen == "Grupo")` del grupo).
+
+## Bibliotecas
+
+Las del script (base, ampliada, *screening*, `create.Learner` y XGBoost) y las del grupo. Son
+combinaciones más grandes que las exhaustivas. Se evalúan con NNLS y, las de hasta 10 aprendices,
+también con `method.AUC`.
+
+```{r bibliotecas}
+bibliotecas <- list(
+  "Script: base"               = c("glm", "bayesglm", "ranger", "ipredbagg"),
+  "Script: ampliada"           = c("bayesglm", "glmnet_lasso", "ranger", "ksvm", "nnet2", "nnet5", "earth"),
+  "Script: ampliada sin red"   = c("bayesglm", "glmnet_lasso", "ranger", "ksvm", "earth"),
+  "Script: screening"          = c("glm_scr", "ranger_scr", "bayesglm", "ipredbagg"),
+  "Script: create.Learner"     = c("bayesglm", "glmnet_ridge", "glmnet_en", "gbm_d2", "gbm_d4", "rf_top1"),
+  "Script: wrapper XGBoost"    = c("bayesglm", "ranger", "xgb"),
+  "Grupo: modelos finales"     = aprendices$id[aprendices$origen == "Grupo"],
+  "Grupo + script sin red"     = aprendices$id[!aprendices$red],
+  "Todos"                      = aprendices$id)
+bibliotecas <- lapply(bibliotecas, intersect, ids)
+bibliotecas <- bibliotecas[lengths(bibliotecas) >= 2 & !duplicated(lapply(bibliotecas, sort))]
+data.frame(biblioteca = names(bibliotecas), aprendices = sapply(bibliotecas, paste, collapse = ", "), row.names = NULL) %>%
+  kable()
+```
+
+# Funciones
+
+```{r funciones}
+auc_rapido <- function(yv, p) {
+  r <- rank(p); n1 <- sum(yv == 1); n0 <- length(yv) - n1
+  (sum(r[yv == 1]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+}
+f4 <- function(x) sprintf("%.4f", x)
+pm <- function(x) sprintf("%.4f ± %.4f", mean(x), sd(x))
+
+# Caché: un fichero por tarea, con una huella de los datos y de la configuración en el nombre
+huella <- function(x) {
+  f <- tempfile(); writeBin(serialize(x, NULL, version = 3), f)
+  h <- unname(tools::md5sum(f)); unlink(f); substr(h, 1, 12)
+}
+dir_cache <- file.path(dir_salida, "cache")
+dir.create(dir_cache, recursive = TRUE, showWarnings = FALSE)
+huella_datos <- huella(list(X_bases, y, fold, interno, idx_tr, cols, semilla, version_codigo))
+ruta_cache <- function(nombre, clave) file.path(dir_cache, paste0(nombre, "_", huella(clave), ".rds"))
+en_cache <- function(nombre, clave, expr) {
+  f <- ruta_cache(nombre, clave)
+  if (file.exists(f)) return(readRDS(f))
+  res <- expr
+  saveRDS(res, f)
+  res
+}
+
+# Filas de entrenamiento (posiciones en train) del fold externo k; k = 0: toda la base train
+filas_k <- function(k) if (k == 0) seq_len(n_tr) else which(fold != k)
+# Folds de SuperLearner: los internos del fold k; con k = 0, los 5 externos
+validos_k <- function(k) {
+  tr <- filas_k(k)
+  unname(split(seq_along(tr), if (k == 0) fold else interno[tr, k]))
+}
+
+# Paso 1: un aprendiz con SuperLearner() en el fold k (base 1): Z y predicción de filas_pred
+tarea_sl <- function(a, k) {
+  tr <- filas_k(k)
+  t0 <- Sys.time()
+  set.seed(semilla)
+  sl <- SuperLearner(Y = y[tr], X = X_bases[[1]][idx_tr[tr], ], newX = X_bases[[1]][filas_pred, ],
+                     family = binomial(), SL.library = list(c(a$algoritmo, a$screen)), method = "method.NNLS",
+                     cvControl = list(V = 5, validRows = validos_k(k)), control = list(saveFitLibrary = FALSE))
+  if (any(sl$errorsInCVLibrary) || any(sl$errorsInLibrary)) stop("Error en el aprendiz ", a$id, ", fold ", k)
+  list(Z = as.vector(sl$Z), pred = as.vector(sl$library.predict),
+       minutos = as.numeric(difftime(Sys.time(), t0, units = "mins")))
+}
+# Paso 5: un aprendiz entrenado con el train del fold k en la base b (sin validación interna)
+tarea_directa <- function(a, k, b) {
+  tr <- filas_k(k); Xb <- X_bases[[b]]
+  Xtr <- Xb[idx_tr[tr], ]; Xnew <- Xb[filas_pred, ]
+  set.seed(semilla + b - 1)
+  usar <- get(a$screen)(Y = y[tr], X = Xtr, family = binomial(), obsWeights = rep(1, length(tr)), id = seq_along(tr))
+  get(a$algoritmo)(Y = y[tr], X = Xtr[, usar, drop = FALSE], newX = Xnew[, usar, drop = FALSE], family = binomial(),
+                   obsWeights = rep(1, length(tr)), id = seq_along(tr))$pred
+}
+clave_tarea <- function(t) list(huella_datos, t$tipo, t$a[c("algoritmo", "screen", "parametros")],
+                                deparse(get(t$a$base)), deparse(get(t$a$screen)), t$k, t$b)
+hecha <- function(t) file.exists(ruta_cache(t$tipo, clave_tarea(t)))
+correr_tarea <- function(t) en_cache(t$tipo, clave_tarea(t),
+  if (t$tipo == "sl") tarea_sl(t$a, t$k) else tarea_directa(t$a, t$k, t$b))
+
+# Cálculo en paralelo de las tareas sin caché (las más lentas primero)
+abrir_cluster <- function(n, nombres) {
+  cl <- makeCluster(n)
+  clusterCall(cl, setwd, getwd())
+  clusterCall(cl, .libPaths, .libPaths())   # las mismas librerías de R que la sesión principal
+  clusterEvalQ(cl, { suppressMessages({ library(SuperLearner); library(splines) }); NULL })
+  objs <- lapply(mget(nombres, envir = env_trabajo), function(o) {
+    if (is.function(o) && identical(environment(o), env_trabajo)) environment(o) <- globalenv()
+    o
+  })
+  clusterCall(cl, function(o) { list2env(o, envir = globalenv()); NULL }, objs)
+  cl
+}
+objetos_tareas <- c("screen_dentro", "a_factor_nb", "a_plana3", "factores_nb", "niveles_nb", "cols", "X_bases", "y", "fold",
+                    "interno", "idx_tr", "filas_pred", "n_tr", "semilla", "huella_datos", "dir_cache", "huella",
+                    "ruta_cache", "en_cache", "filas_k", "validos_k", "tarea_sl", "tarea_directa", "clave_tarea",
+                    "correr_tarea")
+ejecutar <- function(tareas) {
+  falta <- tareas[!vapply(tareas, hecha, logical(1))]
+  message(length(falta), " de ", length(tareas), " tareas sin caché")
+  if (length(falta) > 0) {
+    lentas <- vapply(falta, function(t) isTRUE(t$a$lento) || t$a$id %in% c("knn", "ksvm", "svm"), logical(1))
+    falta <- c(falta[lentas], falta[!lentas])
+    if (n_procesos > 1 && length(falta) > 1) {
+      cl <- abrir_cluster(min(n_procesos, length(falta)),
+                          c(ls(env_trabajo, pattern = "^(SL|screen|predict)\\."), objetos_tareas))
+      on.exit(stopCluster(cl))
+      f <- function(t) { correr_tarea(t); NULL }
+      environment(f) <- globalenv()
+      invisible(parLapplyLB(cl, falta, f))
+    } else invisible(lapply(falta, correr_tarea))
+  }
+  lapply(tareas, correr_tarea)
+}
+```
+
+# Paso 1. Cada aprendiz con `SuperLearner()`
+
+Para cada aprendiz y fold externo k = 1, ..., 5: `SuperLearner()` con el train externo k y sus 5
+folds internos. Con k = 0, con toda la base train y los 5 folds externos (para los pesos de las
+submissions). Todo con la base 1.
+
+```{r paso1}
+tareas1 <- unlist(lapply(ids, function(i) lapply(0:5, function(k)
+  list(tipo = "sl", a = as.list(aprendices[i, ]), k = k, b = 1))), recursive = FALSE)
+res1 <- ejecutar(tareas1)
+
+# Z[[k + 1]]: predicciones de validación (filas del train del fold k x aprendices)
+# P[[k + 1]]: predicciones con todo el train del fold k (filas_pred x aprendices)
+Z <- P <- vector("list", 6)
+for (k in 0:5) {
+  r <- res1[sapply(tareas1, `[[`, "k") == k]
+  Z[[k + 1]] <- sapply(r, `[[`, "Z"); P[[k + 1]] <- sapply(r, `[[`, "pred")
+  colnames(Z[[k + 1]]) <- colnames(P[[k + 1]]) <- ids
+}
+minutos <- tapply(sapply(res1, `[[`, "minutos"), sapply(tareas1, function(t) t$a$id), sum)[ids]
+stopifnot(all(sapply(1:6, function(i) nrow(Z[[i]]) == length(filas_k(i - 1)) && nrow(P[[i]]) == length(filas_pred))),
+          !anyNA(unlist(Z)), !anyNA(unlist(P)))
+```
+
+## AUC de cada aprendiz
+
+Nota interna (media de los 25 folds internos), AUC en el train externo y en el test externo (media
+de los 5 folds externos, base 1). El test externo es informativo: no se usa para elegir.
+
+```{r auc-aprendices}
+zk <- function(k) Z[[k + 1]]; pk <- function(k) P[[k + 1]]
+auc_ap <- bind_rows(lapply(ids, function(i) {
+  nota <- sapply(1:5, function(k) { tr <- filas_k(k)
+    mean(sapply(1:5, function(j) { v <- interno[tr, k] == j; auc_rapido(y[tr][v], zk(k)[v, i]) })) })
+  tr_ <- sapply(1:5, function(k) auc_rapido(y[fold != k], pk(k)[which(fold != k), i]))
+  te_ <- sapply(1:5, function(k) auc_rapido(y[fold == k], pk(k)[which(fold == k), i]))
+  data.frame(id = i, origen = aprendices[i, "origen"], nota = mean(nota), train = mean(tr_),
+             diferencia = mean(tr_) - mean(nota), test = mean(te_), minutos = round(minutos[[i]], 1))
+})) %>% arrange(desc(nota))
+kable(auc_ap, digits = 4)
+```
+
+**Resultado:** el mejor aprendiz por nota interna es `r auc_ap$id[1]` (`r f4(auc_ap$nota[1])`).
+Con diferencia > 0.05: `r paste(auc_ap$id[auc_ap$diferencia > umbral_sobreajuste], collapse = ", ")`.
+
+# Paso 2. Combinaciones
+
+## Pesos y nota de una combinación
+
+Los pesos se calculan con `computeCoef()` de `method.NNLS()` o `method.AUC()`, la misma función que
+usa `SuperLearner()`; la predicción es la suma de las probabilidades por los pesos
+(`computePred()`).
+
+```{r funciones-comb}
+pesos_sl <- function(Zs, yv, metodo) {
+  if (ncol(Zs) == 1) return(setNames(1, colnames(Zs)))
+  M  <- if (metodo == "NNLS") method.NNLS() else method.AUC()
+  cf <- M$computeCoef(Z = Zs, Y = yv, libraryNames = colnames(Zs), obsWeights = rep(1, length(yv)),
+                      control = SuperLearner.control(), verbose = FALSE)$coef
+  setNames(as.numeric(cf), colnames(Zs))
+}
+# d: datos del fold k (Z, y, folds internos y predicción del train); cands: lista de combinaciones
+puntuar <- function(d, cands, metodo) lapply(cands, function(S) {
+  Zs <- d$Z[, S, drop = FALSE]
+  out <- list(coef = pesos_sl(Zs, d$y, metodo))
+  if (d$k > 0) {
+    out$auc_j <- sapply(1:5, function(j) {
+      en <- d$j != j
+      auc_rapido(d$y[!en], drop(Zs[!en, , drop = FALSE] %*% pesos_sl(Zs[en, , drop = FALSE], d$y[en], metodo)))
+    })
+    out$auc_tr <- auc_rapido(d$y, drop(d$P[, S, drop = FALSE] %*% out$coef))
+  }
+  out
+})
+datos_fold <- function(k) {
+  tr <- filas_k(k)
+  list(k = k, Z = zk(k), y = y[tr], j = if (k == 0) fold else interno[tr, k], P = pk(k)[tr, , drop = FALSE])
+}
+# Evalúa las combinaciones en los folds 0-5 (en paralelo por bloques) y guarda el resultado en la caché
+evaluar <- function(cands, metodo) {
+  clave <- list(huella_datos, huella(list(Z, P)), cands, metodo, version_codigo)
+  en_cache(paste0("comb_", metodo), clave, {
+    bloques <- split(seq_along(cands), ceiling(seq_along(cands) / tam_bloque))
+    tareas <- unlist(lapply(0:5, function(k) lapply(bloques, function(b) list(k = k, b = b, metodo = metodo))),
+                     recursive = FALSE)
+    D <- lapply(0:5, datos_fold)
+    f <- function(t) puntuar(D[[t$k + 1]], cands[t$b], t$metodo)
+    if (n_procesos > 1) {
+      assign("D", D, envir = env_trabajo); assign("cands", cands, envir = env_trabajo)
+      cl <- abrir_cluster(n_procesos, c("pesos_sl", "puntuar", "auc_rapido", "D", "cands"))
+      on.exit(stopCluster(cl))
+      environment(f) <- globalenv()
+      r <- parLapplyLB(cl, tareas, f)
+    } else r <- lapply(tareas, f)
+    # res[[c]][[k + 1]]: resultado de la combinación c en el fold k
+    res <- lapply(seq_along(cands), function(i) vector("list", 6))
+    for (t in seq_along(tareas)) for (i in seq_along(tareas[[t]]$b))
+      res[[tareas[[t]]$b[i]]][[tareas[[t]]$k + 1]] <- r[[t]][[i]]
+    res
+  })
+}
+```
+
+## Combinaciones probadas
+
+```{r candidatos}
+nombre_comb <- function(S) paste(S, collapse = " + ")
+exhaustivas <- unlist(lapply(seq_len(min(tam_max, length(ids))), function(m) combn(ids, m, simplify = FALSE)),
+                      recursive = FALSE)
+cand_nnls <- c(unname(bibliotecas), exhaustivas)
+info_nnls <- data.frame(nombre = c(names(bibliotecas), sapply(exhaustivas, nombre_comb)),
+                        tipo = rep(c("Biblioteca", "Exhaustiva"), c(length(bibliotecas), length(exhaustivas))))
+res_nnls <- evaluar(cand_nnls, "NNLS")
+```
+
+## Tabla de resultados por fold
+
+```{r tablas-comb}
+# Una fila por combinación y fold externo: nota, diferencia, aprendices con peso
+tabla_res <- function(cands, res, info, metodo) bind_rows(lapply(1:5, function(k) {
+  r <- lapply(res, `[[`, k + 1)
+  nota <- vapply(r, function(x) mean(x$auc_j), numeric(1))
+  data.frame(clave = paste(metodo, info$nombre), nombre = info$nombre, tipo = info$tipo, metodo = metodo, k = k,
+             nota = nota, dif = vapply(r, `[[`, numeric(1), "auc_tr") - nota,
+             n_apr = vapply(r, function(x) sum(x$coef > 0), integer(1)),
+             tam = lengths(cands),
+             soporte = paste(metodo, vapply(r, function(x) nombre_comb(names(x$coef)[x$coef > 0]), character(1))),
+             exportable = vapply(r, function(x) !any(aprendices[names(x$coef)[x$coef > 0], "red"]), logical(1)))
+}))
+tab_nnls <- tabla_res(cand_nnls, res_nnls, info_nnls, "NNLS")
+```
+
+## `method.AUC`
+
+En cada fold externo, las `r n_auc` mejores combinaciones NNLS (sin sobreajuste, con su nota del
+fold) y las bibliotecas de hasta 10 aprendices se recalculan con `method.AUC`. Para poder hacer la
+media de los 25 folds internos, cada una se evalúa en todos los folds.
+
+```{r metodo-auc}
+elegidas_auc <- unique(unlist(lapply(1:5, function(k) {
+  t <- tab_nnls %>% filter(k == !!k, tipo == "Exhaustiva", dif <= umbral_sobreajuste, n_apr >= 2) %>%
+    arrange(desc(round(nota, decimales_empate)), n_apr) %>% distinct(soporte, .keep_all = TRUE)
+  head(t$nombre, n_auc)
+})))
+bib_auc  <- bibliotecas[lengths(bibliotecas) <= 10]
+cand_auc <- c(unname(bib_auc), exhaustivas[match(elegidas_auc, info_nnls$nombre)])
+info_auc <- data.frame(nombre = c(names(bib_auc), elegidas_auc),
+                       tipo = rep(c("Biblioteca", "Exhaustiva"), c(length(bib_auc), length(elegidas_auc))))
+res_auc <- evaluar(cand_auc, "AUC")
+tab_auc <- tabla_res(cand_auc, res_auc, info_auc, "AUC")
+
+tab_todas <- bind_rows(tab_nnls, tab_auc)
+cands_todas <- c(setNames(cand_nnls, paste("NNLS", info_nnls$nombre)), setNames(cand_auc, paste("AUC", info_auc$nombre)))
+res_todas <- c(setNames(res_nnls, paste("NNLS", info_nnls$nombre)), setNames(res_auc, paste("AUC", info_auc$nombre)))
+```
+
+## Regla de decisión
+
+```{r regla}
+# Filtro de sobreajuste, orden por nota (5 decimales), menos aprendices, NNLS antes que AUC,
+# y una sola vez las que dan las mismas predicciones
+elegir <- function(t, n) {
+  t %>% filter(dif <= umbral_sobreajuste) %>%
+    arrange(desc(round(nota, decimales_empate)), n_apr, tam, metodo != "NNLS", desc(nota), clave) %>%
+    distinct(soporte, .keep_all = TRUE) %>% head(n)
+}
+```
+
+# Paso 3. Top 3 de cada fold externo
+
+Elegido con los folds internos del fold k y evaluado en su test externo k (base 1): es la
+estimación honesta del procedimiento.
+
+```{r paso3}
+pred_comb <- function(clave, k, Pm = pk(k)) {
+  cf <- res_todas[[clave]][[k + 1]]$coef
+  drop(Pm[, names(cf), drop = FALSE] %*% cf)
+}
+top_fold <- bind_rows(lapply(1:5, function(k) {
+  t <- elegir(tab_todas %>% filter(k == !!k, exportable), n_top)
+  t$puesto <- seq_len(nrow(t))
+  t$auc_train <- sapply(t$clave, function(cl) auc_rapido(y[fold != k], pred_comb(cl, k)[which(fold != k)]))
+  t$auc_test  <- sapply(t$clave, function(cl) auc_rapido(y[fold == k], pred_comb(cl, k)[which(fold == k)]))
+  t
+}))
+top_fold %>% transmute(fold = k, puesto, combinacion = clave, nota, dif, auc_train, auc_test,
+                       diferencia = auc_train - auc_test) %>% kable(digits = 4)
+ref <- top_fold %>% filter(puesto == 1)
+```
+
+**Resultado (AUC de referencia, top 1 de cada fold, base 1):** train `r pm(ref$auc_train)`, test
+`r pm(ref$auc_test)`, diferencia `r f4(mean(ref$auc_train - ref$auc_test))`.
+
+# Paso 4. Modelos finales
+
+La misma regla con la nota global (media de los 25 folds internos) y la diferencia media. Las
+predicciones idénticas se comparan con los pesos de toda la base train (k = 0).
+
+```{r paso4}
+glob <- tab_todas %>% group_by(clave, nombre, tipo, metodo, tam) %>%
+  summarise(nota = mean(nota), dif = mean(dif), exportable = all(exportable), folds = n(), .groups = "drop")
+glob$coef0   <- lapply(glob$clave, function(cl) res_todas[[cl]][[1]]$coef)
+glob$n_apr   <- sapply(glob$coef0, function(cf) sum(cf > 0))
+# Red neuronal con peso con toda la base train; exportable: sin red con peso en ningún fold ni en toda train
+glob$red0 <- sapply(glob$coef0, function(cf) any(aprendices[names(cf)[cf > 0], "red"]))
+glob$exportable <- glob$exportable & !glob$red0
+glob$soporte <- paste(glob$metodo, sapply(glob$coef0, function(cf) nombre_comb(names(cf)[cf > 0])))
+stopifnot(all(glob$folds == 5))
+
+# Aprendices con peso y su peso con toda la base train, de mayor a menor
+txt_pesos <- function(cf) { cf <- sort(cf[cf > 0], decreasing = TRUE)
+  paste0(names(cf), " (", sprintf("%.2f", cf), ")", collapse = " + ") }
+glob$pesos <- sapply(glob$coef0, txt_pesos)
+
+finales <- elegir(glob %>% filter(exportable), n_top)
+finales$modelo <- paste0("sl_top", seq_len(nrow(finales)))
+
+# Modelos extra: se exportan igual que los finales
+extra <- glob %>% filter(clave %in% modelos_extra)
+extra$modelo <- names(modelos_extra)[match(extra$clave, modelos_extra)]
+stopifnot(nrow(extra) == length(modelos_extra), all(extra$exportable))
+if (any(extra$dif > umbral_sobreajuste)) warning("Un modelo extra supera la diferencia de 0.05")
+finales <- bind_rows(finales, extra)
+# Nombre del modelo: los aprendices con peso (toda la base train)
+finales$nombre_modelo <- paste(finales$metodo, sapply(finales$coef0, function(cf) nombre_comb(names(cf)[cf > 0])))
+
+red_mejor <- elegir(glob %>% filter(red0), 1)
+```
+
+## Qué se ha probado
+
+```{r probado}
+n_exh <- table(factor(lengths(exhaustivas), levels = seq_len(tam_max)))
+probado <- data.frame(
+  que = c("Aprendices solos (combinaciones de 1)", paste("Combinaciones de", seq_len(tam_max)[-1], "aprendices"),
+          "Bibliotecas del script y del grupo", "Combinaciones recalculadas con method.AUC",
+          "Bibliotecas recalculadas con method.AUC", "Total"),
+  metodo = c(rep("NNLS", tam_max + 1), "AUC", "AUC", ""),
+  n = c(as.integer(n_exh), length(bibliotecas), length(elegidas_auc), length(bib_auc), length(cands_todas)))
+kable(probado, col.names = c("Qué", "Método", "Número"))
+```
+
+Cada una se ha evaluado en los 25 folds internos (nota) y en los 5 train externos (diferencia).
+
+## Mejor combinación según el número de aprendices
+
+La mejor de cada tamaño, sin sobreajuste y sin red neuronal. Si combinar no ayudase, la mejor
+"combinación de 1" (un aprendiz solo) quedaría arriba.
+
+```{r por-tamano}
+glob %>% filter(exportable, dif <= umbral_sobreajuste) %>%
+  mutate(grupo = ifelse(tipo == "Biblioteca", "Biblioteca", paste("Combinación de", tam))) %>%
+  group_by(grupo) %>% arrange(desc(round(nota, decimales_empate)), n_apr, metodo != "NNLS", .by_group = TRUE) %>%
+  slice(1) %>% ungroup() %>% arrange(desc(nota)) %>%
+  transmute(grupo, combinacion = clave, nota, mejora_frente_al_mejor_solo = nota - max(nota[grupo == "Combinación de 1"]),
+            dif, pesos) %>%
+  kable(digits = 5, col.names = c("Tamaño", "Combinación", "Nota global", "Mejora frente al mejor aprendiz solo",
+                                  "Diferencia", "Pesos (toda train)"))
+```
+
+## Ranking global
+
+```{r ranking}
+elegir(glob, 15) %>% mutate(exportable = ifelse(exportable, "sí", "no (red)"),
+                            final = ifelse(clave %in% finales$clave, finales$modelo[match(clave, finales$clave)], "")) %>%
+  select(final, clave, tipo, nota, dif, pesos, exportable) %>%
+  kable(digits = 5, caption = "Las 15 mejores combinaciones por nota global (sin sobreajuste)",
+        col.names = c("Modelo final", "Combinación", "Tipo", "Nota global", "Diferencia", "Pesos (toda train)", "Exportable"))
+```
+
+## Bibliotecas del script y del grupo
+
+```{r bibliotecas-res}
+glob %>% filter(tipo == "Biblioteca") %>% arrange(desc(nota)) %>%
+  transmute(biblioteca = clave, nota, dif, sobreajuste = ifelse(dif > umbral_sobreajuste, "sí", "no"),
+            exportable = ifelse(exportable, "sí", "no (red)"), pesos) %>%
+  kable(digits = 4, col.names = c("Biblioteca", "Nota global", "Diferencia", "Sobreajuste", "Exportable",
+                                  "Pesos (toda train)"))
+```
+
+## Pesos de los modelos finales
+
+Con toda la base train (k = 0) y en cada fold externo.
+
+```{r pesos}
+tabla_pesos <- bind_rows(lapply(seq_len(nrow(finales)), function(f) bind_rows(lapply(0:5, function(k) {
+  cf <- res_todas[[finales$clave[f]]][[k + 1]]$coef
+  data.frame(modelo = finales$modelo[f], fold = ifelse(k == 0, "toda train", paste("fold", k)),
+             aprendiz = names(cf), peso = cf)
+}))))
+tabla_pesos %>% filter(peso > 0) %>% mutate(peso = round(peso, 3)) %>%
+  tidyr::pivot_wider(names_from = fold, values_from = peso, values_fill = 0) %>% kable()
+```
+
+**Resultado:** modelos finales: `r paste0(finales$modelo, " = ", finales$pesos, " (", finales$metodo, ")", collapse = "; ")`.
+`r if (nrow(red_mejor) > 0) paste0("Mejor combinación con red neuronal con peso (no exportable): ", red_mejor$pesos, ", nota ", sprintf("%.5f", red_mejor$nota), " frente a ", sprintf("%.5f", finales$nota[1]), " del modelo final 1.") else ""`
+
+# Paso 5. Modelos finales con 5 bases
+
+En cada fold externo, los aprendices con peso se reentrenan con el train externo en las bases 2-5
+(la base 1 es la del paso 1) y se combinan con los pesos de la base 1; se promedian las
+probabilidades de las 5 bases. Con k = 0, lo mismo con toda la base train (submissions).
+
+```{r paso5}
+claves5 <- c(finales$clave, red_mejor$clave)
+necesarias <- unique(bind_rows(lapply(claves5, function(cl) bind_rows(lapply(0:5, function(k) {
+  cf <- res_todas[[cl]][[k + 1]]$coef
+  data.frame(id = names(cf)[cf > 0], k = k)
+})))))
+tareas5 <- unlist(lapply(seq_len(nrow(necesarias)), function(i) lapply(seq_len(n_bases)[-1], function(b)
+  list(tipo = "directa", a = as.list(aprendices[necesarias$id[i], ]), k = necesarias$k[i], b = b))), recursive = FALSE)
+res5 <- ejecutar(tareas5)
+pred_directa <- function(id, k, b) if (b == 1) pk(k)[, id] else
+  res5[[which(sapply(tareas5, function(t) t$a$id == id && t$k == k && t$b == b))]]
+
+# Probabilidad media de las 5 bases (filas_pred) de una combinación en el fold k
+pred5 <- function(clave, k) {
+  cf <- res_todas[[clave]][[k + 1]]$coef; cf <- cf[cf > 0]
+  rowMeans(sapply(seq_len(n_bases), function(b) Reduce(`+`, lapply(names(cf), function(i) cf[[i]] * pred_directa(i, k, b)))))
+}
+p5 <- lapply(setNames(claves5, claves5), function(cl) lapply(0:5, function(k) pred5(cl, k)))
+
+auc5 <- bind_rows(lapply(claves5, function(cl) bind_rows(lapply(1:5, function(k) {
+  p <- p5[[cl]][[k + 1]][seq_len(n_tr)]
+  data.frame(clave = cl, fold = k, train = auc_rapido(y[fold != k], p[fold != k]), test = auc_rapido(y[fold == k], p[fold == k]))
+})))) %>% mutate(diferencia = train - test,
+                 modelo = c(finales$modelo, "red (no exportable)")[match(clave, claves5)])
+```
+
+## AUC de train y de test externo
+
+```{r auc-finales}
+auc5 %>% select(modelo, fold, train, test, diferencia) %>% kable(digits = 4)
+resumen5 <- auc5 %>% group_by(modelo) %>%
+  summarise(sd_test = sd(test), dif_media = mean(train) - mean(test), train = mean(train), test = mean(test), .groups = "drop") %>%
+  mutate(sobreajuste = ifelse(dif_media > umbral_sobreajuste, "sí", "no")) %>% arrange(desc(test))
+resumen5 %>% select(modelo, train, test, sd_test, dif_media, sobreajuste) %>% kable(digits = 4)
+if (any(resumen5$dif_media > umbral_sobreajuste)) warning("Algún modelo final supera la diferencia de 0.05")
+```
+
+**Resultado:** `r paste0(resumen5$modelo, ": test ", f4(resumen5$test), " (train ", f4(resumen5$train), ")", collapse = "; ")`.
+
+## Frente a sus aprendices
+
+AUC de test externo (base 1) de cada modelo final y de los aprendices que tienen peso en él.
+
+```{r frente-aprendices}
+bind_rows(lapply(seq_len(nrow(finales)), function(f) {
+  cl <- finales$clave[f]; usa <- names(finales$coef0[[f]])[finales$coef0[[f]] > 0]
+  te <- function(fun) sapply(1:5, function(k) auc_rapido(y[fold == k], fun(k)[which(fold == k)]))
+  bind_rows(data.frame(modelo = finales$modelo[f], quien = "combinación", test = mean(te(function(k) pred_comb(cl, k)))),
+            data.frame(modelo = finales$modelo[f], quien = usa,
+                       test = unname(sapply(usa, function(i) mean(te(function(k) pk(k)[, i]))))))
+})) %>% kable(digits = 4, row.names = FALSE)
+```
+
+# Diagnóstico de los modelos finales
+
+Con las probabilidades de las 5 bases (lo que se envía). Test: el 20 % de cada fold (cada matrimonio
+una vez); train: el 80 % predicho por el modelo del mismo fold.
+
+```{r diagnostico-datos}
+oof5 <- sapply(finales$clave, function(cl) { p <- numeric(n_tr)
+  for (k in 1:5) p[fold == k] <- p5[[cl]][[k + 1]][seq_len(n_tr)][fold == k]; p })
+colnames(oof5) <- finales$modelo
+metricas <- function(yv, p, corte) {
+  pr <- as.integer(p >= corte)
+  vp <- sum(pr == 1 & yv == 1); fp <- sum(pr == 1 & yv == 0); fn <- sum(pr == 0 & yv == 1); vn <- sum(pr == 0 & yv == 0)
+  data.frame(corte = corte, VP = vp, FP = fp, FN = fn, VN = vn, accuracy = (vp + vn) / length(yv),
+             precision = vp / (vp + fp), recall = vp / (vp + fn), especificidad = vn / (vn + fp), F1 = 2 * vp / (2 * vp + fp + fn))
+}
+youden <- function(yv, p) {
+  r <- roc(response = yv, predictor = p, levels = c(0, 1), direction = "<", quiet = TRUE)
+  as.numeric(coords(r, "best", best.method = "youden", ret = "threshold", transpose = TRUE))[1]
+}
+```
+
+## Curva ROC
+
+```{r roc, fig.height = 5}
+roc_obj <- roc(response = y, predictor = oof5[, 1], levels = c(0, 1), direction = "<", quiet = TRUE)
+plot(roc_obj, col = "#1b9e77", lwd = 2, legacy.axes = TRUE,
+     main = paste0("Curva ROC SuperLearner, ", finales$modelo[1], " (AUC test = ", round(auc(roc_obj), 3), ")"))
+abline(a = 0, b = 1, lty = 2, col = "gray50")
+```
+
+## Puntos de corte
+
+El AUC no depende del corte; las métricas de clase sí. Youden: en cada fold, el corte que maximiza
+sensibilidad + especificidad − 1 con las predicciones de los otros 4 folds.
+
+```{r cortes}
+cortes_y <- sapply(1:5, function(k) youden(y[fold != k], oof5[fold != k, 1]))
+tab_cortes <- bind_rows(lapply(seq(0.30, 0.70, by = 0.05), function(c) metricas(y, oof5[, 1], c)),
+                        bind_rows(lapply(1:5, function(k) metricas(y[fold == k], oof5[fold == k, 1], cortes_y[k]))) %>%
+                          summarise(corte = mean(corte), across(VP:VN, sum)) %>%
+                          mutate(accuracy = (VP + VN) / (VP + FP + FN + VN), precision = VP / (VP + FP), recall = VP / (VP + FN),
+                                 especificidad = VN / (VN + FP), F1 = 2 * VP / (2 * VP + FP + FN)))
+tab_cortes$tipo <- c(rep("fijo", nrow(tab_cortes) - 1), "Youden")
+kable(tab_cortes %>% select(tipo, corte, accuracy, precision, recall, especificidad, F1), digits = 3)
+ggplot(tidyr::pivot_longer(tab_cortes %>% filter(tipo == "fijo"), c(accuracy, precision, recall, especificidad, F1)),
+       aes(corte, value, colour = name)) + geom_line() + geom_point() +
+  labs(title = paste("Métricas según el punto de corte,", finales$modelo[1]), x = "corte", y = NULL, colour = NULL) +
+  theme_minimal()
+```
+
+## Métricas por fold de los modelos exportados
+
+```{r metricas-fold}
+met_fold <- bind_rows(lapply(seq_len(nrow(finales)), function(f) bind_rows(lapply(1:5, function(k) {
+  p <- p5[[finales$clave[f]]][[k + 1]][seq_len(n_tr)]
+  cy <- youden(y[fold != k], oof5[fold != k, f])
+  bind_rows(lapply(list(c(0.5, "0.5"), c(cy, "Youden")), function(cc) {
+    c0 <- as.numeric(cc[1])
+    bind_rows(cbind(conjunto = "test", metricas(y[fold == k], p[fold == k], c0)),
+              cbind(conjunto = "train", metricas(y[fold != k], p[fold != k], c0))) %>%
+      mutate(modelo = finales$modelo[f], fold = k, tipo_corte = cc[2])
+  }))
+}))))
+met_fold %>% group_by(modelo, tipo_corte, conjunto) %>%
+  summarise(across(c(accuracy, precision, recall, especificidad, F1), pm), .groups = "drop") %>% kable()
+```
+
+Matriz de confusión en el test externo (suma de los 5 folds, % del total), corte 0.5:
+
+```{r matrices}
+met_fold %>% filter(conjunto == "test", tipo_corte == "0.5") %>% group_by(modelo) %>%
+  summarise(across(VP:VN, sum)) %>% mutate(n = VP + FP + FN + VN, across(VP:VN, ~ round(100 * .x / n, 1))) %>%
+  select(-n) %>% kable()
+```
+
+<details><summary>Detalle por fold</summary>
+
+```{r metricas-detalle}
+met_fold %>% select(modelo, fold, tipo_corte, conjunto, corte, VP, FP, FN, VN, accuracy, recall, especificidad, F1) %>%
+  kable(digits = 3)
+```
+
+</details>
+
+# Paso 6. Submissions
+
+```{r submissions}
+p_test <- sapply(finales$clave, function(cl) p5[[cl]][[1]][pos_te])
+p_test <- p_test[match(as.character(test_csv$ID), ids_test), , drop = FALSE]
+colnames(p_test) <- finales$modelo
+
+escribir_sub <- function(p, fichero) {
+  stopifnot(length(p) == nrow(test_csv), !anyNA(p), all(p >= 0 & p <= 1))
+  ruta <- file.path(dir_salida, fichero)
+  writeLines(c("ID,divorced", sprintf("%s,%.6f", test_csv$ID, p)), ruta)
+  chk <- read.csv(ruta)
+  stopifnot(identical(names(chk), c("ID", "divorced")), identical(as.character(chk$ID), as.character(test_csv$ID)),
+            max(abs(chk$divorced - p)) < 1e-6)
+  fichero
+}
+nombre_fichero <- function(f) paste0("submission_", finales$modelo[f], "_", gsub("[^A-Za-z0-9]+", "_", finales$nombre_modelo[f]), ".csv")
+ficheros <- sapply(seq_len(nrow(finales)), function(f) escribir_sub(p_test[, f], nombre_fichero(f)))
+
+data.frame(modelo = finales$modelo, combinacion = finales$nombre_modelo, auc_test = resumen5$test[match(finales$modelo, resumen5$modelo)],
+           media_test_csv = colMeans(p_test), media_test_externo = colMeans(oof5),
+           cor_con_top1 = cor(p_test)[, 1], fichero = ficheros,
+           row.names = NULL) %>%
+  kable(digits = 5)
+```
+
+Si dos submissions tienen correlación > 0.99, el leaderboard no las distingue.
+
+```{r distribucion, fig.height = 4}
+ggplot(rbind(data.frame(p = oof5[, 1], muestra = "test externo"), data.frame(p = p_test[, 1], muestra = "test.csv")),
+       aes(p, colour = muestra)) + geom_density() +
+  labs(title = paste("Probabilidades,", finales$modelo[1]), x = "probabilidad de divorcio", y = NULL, colour = NULL) +
+  theme_minimal()
+```
+
+## Distribución de las probabilidades: test externo frente a test.csv
+
+Si test.csv se parece a train, el modelo le da probabilidades con la misma distribución que al test
+externo (cada matrimonio de train predicho por un modelo que no lo vio). Se comparan con el test de
+Kolmogorov-Smirnov, para cada modelo final.
+
+```{r distribucion-ks, fig.height = 4}
+ks_finales <- bind_rows(lapply(colnames(p_test), function(m) {
+  k <- suppressWarnings(ks.test(oof5[, m], p_test[, m]))
+  data.frame(modelo = m, media_test_externo = mean(oof5[, m]), media_test_csv = mean(p_test[, m]),
+             mediana_test_externo = median(oof5[, m]), mediana_test_csv = median(p_test[, m]),
+             pct_05_test_externo = 100 * mean(oof5[, m] >= 0.5), pct_05_test_csv = 100 * mean(p_test[, m] >= 0.5),
+             D = unname(k$statistic), p_valor = k$p.value)
+}))
+kable(ks_finales, digits = 4)
+
+m_pres <- "sl_top2"
+stopifnot(m_pres %in% colnames(p_test))
+ggplot(rbind(data.frame(p = oof5[, m_pres], muestra = "test externo"), data.frame(p = p_test[, m_pres], muestra = "test.csv")),
+       aes(p, colour = muestra)) + geom_density() +
+  labs(title = paste("Probabilidades,", m_pres), x = "probabilidad de divorcio", y = NULL, colour = NULL) +
+  theme_minimal()
+```
+
+**Resultado:** en los `r nrow(ks_finales)` modelos finales, D ≤ `r sprintf("%.3f", max(ks_finales$D))` y
+p ≥ `r sprintf("%.2f", min(ks_finales$p_valor))`: no se rechaza que las probabilidades de test.csv y del
+test externo tengan la misma distribución.
+
+## Puntos de corte del modelo presentado
+
+La misma tabla de puntos de corte que en el apartado anterior, para `sl_top2` (el modelo que se
+presenta). Youden: en cada fold, con las predicciones de los otros 4 folds.
+
+```{r cortes-presentado}
+cortes_pres <- sapply(1:5, function(k) youden(y[fold != k], oof5[fold != k, m_pres]))
+tab_cortes_pres <- bind_rows(
+  lapply(seq(0.30, 0.70, by = 0.05), function(c) metricas(y, oof5[, m_pres], c)),
+  bind_rows(lapply(1:5, function(k) metricas(y[fold == k], oof5[fold == k, m_pres], cortes_pres[k]))) %>%
+    summarise(corte = mean(corte), across(VP:VN, sum)) %>%
+    mutate(accuracy = (VP + VN) / (VP + FP + FN + VN), precision = VP / (VP + FP), recall = VP / (VP + FN),
+           especificidad = VN / (VN + FP), F1 = 2 * VP / (2 * VP + FP + FN)))
+tab_cortes_pres$tipo <- c(rep("fijo", nrow(tab_cortes_pres) - 1), "Youden")
+kable(tab_cortes_pres %>% select(tipo, corte, accuracy, precision, recall, especificidad, F1), digits = 3,
+      caption = paste("Métricas según el punto de corte,", m_pres))
+```
+
+**Resultado:** corte de Youden por fold `r paste(sprintf("%.3f", cortes_pres), collapse = ", ")`
+(media `r sprintf("%.3f", mean(cortes_pres))`); con 0.5, accuracy
+`r sprintf("%.3f", tab_cortes_pres$accuracy[abs(tab_cortes_pres$corte - 0.5) < 1e-9])`, la mayor de la tabla
+(`r sprintf("%.3f", max(tab_cortes_pres$accuracy))`).
+
+# Resumen final
+
+```{r resumen-final}
+resumen_final <- finales %>%
+  left_join(resumen5 %>% select(modelo, train, test, dif_media, sobreajuste), by = "modelo") %>%
+  mutate(fichero = ficheros) %>%
+  select(modelo, metodo, pesos, nota, train, test, dif_media, sobreajuste, fichero)
+kable(resumen_final, digits = 4,
+      col.names = c("Modelo", "Método", "Aprendices y pesos (toda train)", "Nota global", "AUC train (5 bases)",
+                    "AUC test (5 bases)", "Diferencia", "Sobreajuste", "Submission"))
+
+mejor_solo <- glob %>% filter(tam == 1, exportable, dif <= umbral_sobreajuste) %>% arrange(desc(nota)) %>% slice(1)
+txt_red <- if (nrow(red_mejor) == 0) "ninguna combinación da peso a la red." else
+  paste0(red_mejor$pesos, ", nota global ", sprintf("%.5f", red_mejor$nota), " (",
+         ifelse(round(red_mejor$nota, decimales_empate) > round(finales$nota[1], decimales_empate), "mayor", "no mayor"),
+         " que la del modelo final 1, ", sprintf("%.5f", finales$nota[1]), ").")
+m1 <- resumen_final[resumen_final$modelo == "sl_top1", ]; mx <- resumen_final[resumen_final$modelo == "sl_M4", ]
+```
+
+**Resultado:**
+
+- Probado: `r length(ids)` aprendices (`r sum(aprendices$origen == "Grupo")` del grupo y
+  `r sum(aprendices$origen != "Grupo")` del script) y `r format(length(cands_todas), big.mark = " ")` combinaciones,
+  con `method.NNLS` y `method.AUC`.
+- AUC de referencia (top 1 de cada fold externo, base 1): test `r pm(ref$auc_test)`.
+- Modelo final 1: `r finales$pesos[1]` (`r finales$metodo[1]`). AUC test con 5 bases
+  `r f4(resumen_final$test[1])`, train `r f4(resumen_final$train[1])`.
+- Nota global del modelo final 1 frente al mejor aprendiz solo (`r mejor_solo$nombre`):
+  `r f4(finales$nota[1])` frente a `r f4(mejor_solo$nota)` (`r sprintf("%+.4f", finales$nota[1] - mejor_solo$nota)`).
+- Modelo extra con la logística M4: `r mx$pesos`. Nota global `r sprintf("%.5f", mx$nota)` frente a
+  `r sprintf("%.5f", m1$nota)` del modelo final 1; AUC test con 5 bases `r f4(mx$test)` frente a `r f4(m1$test)`.
+- Mejor combinación con red neuronal (no se puede enviar; posible mejora futura): `r txt_red`
+
+# Comprobación con `SuperLearner()`
+
+`SuperLearner()` con una biblioteca de aprendices deterministas en el fold externo 1 debe dar los
+mismos pesos y predicciones que la combinación calculada en el paso 2.
+
+```{r comprobacion}
+lib_chk <- intersect(c("glm", "bayesglm", "logit_plana3", "logit_M4", "earth"), ids)
+tr <- filas_k(1)
+chk <- lapply(c("NNLS", "AUC"), function(metodo) {
+  set.seed(semilla)
+  sl_clf <- SuperLearner(Y = y[tr], X = X1[idx_tr[tr], ], newX = X1[filas_pred, ], family = binomial(),
+                         SL.library = lapply(lib_chk, function(i) c(aprendices[i, "algoritmo"], aprendices[i, "screen"])),
+                         method = paste0("method.", metodo), cvControl = list(V = 5, validRows = validos_k(1)))
+  print(sl_clf)
+  cf <- pesos_sl(zk(1)[, lib_chk], y[tr], metodo)
+  c(dif_pesos = max(abs(sl_clf$coef - cf)),
+    dif_pred = max(abs(drop(sl_clf$SL.predict) - drop(pk(1)[, lib_chk] %*% cf))))
+})
+chk <- setNames(as.data.frame(do.call(rbind, chk)), c("dif_pesos", "dif_pred")); chk$metodo <- c("NNLS", "AUC")
+stopifnot(all(chk$dif_pesos < 1e-6), all(chk$dif_pred < 1e-6))
+# AUC propio frente a pROC
+dif_auc <- abs(auc_rapido(y, oof5[, 1]) - as.numeric(auc(roc(y, oof5[, 1], levels = c(0, 1), direction = "<", quiet = TRUE))))
+stopifnot(dif_auc < 1e-10)
+kable(chk, digits = 10)
+```
+
+# Guardar resultados
+
+```{r guardar}
+oof_mejores <- data.frame(ID = base[[var_id]][idx_tr], divorced = y, fold = fold, oof5)
+test_bases <- lapply(setNames(finales$clave, finales$modelo), function(cl) {
+  cf <- res_todas[[cl]][[1]]$coef; cf <- cf[cf > 0]
+  sapply(seq_len(n_bases), function(b) Reduce(`+`, lapply(names(cf), function(i) cf[[i]] * pred_directa(i, 0, b))))[pos_te, ]
+})
+saveRDS(list(
+  configuracion = list(semilla = semilla, tam_max = tam_max, n_auc = n_auc, n_top = n_top,
+                       umbral_sobreajuste = umbral_sobreajuste, n_bases = n_bases, modelos_extra = modelos_extra),
+  aprendices = aprendices, columnas = cols, bibliotecas = bibliotecas, auc_aprendices = auc_ap,
+  combinaciones = glob %>% select(-coef0), top_fold = top_fold, finales = finales %>% select(-coef0),
+  red_mejor = red_mejor %>% select(-coef0), pesos = tabla_pesos, auc_finales = auc5, resumen_finales = resumen5,
+  metricas_fold = met_fold, cortes = tab_cortes, oof_mejores = oof_mejores, test_bases = test_bases,
+  ids_test = ids_test, comprobacion = chk, sesion = sessionInfo()),
+  file.path(dir_salida, "12_resultados_sl.rds"))
+```
+
