@@ -1,0 +1,162 @@
+---
+title: "reglas asociación puntos claves"
+output: html_document
+---
+
+- los 35999 individuos de train, con todas las variables discretizadas, y se ha excluido `years_married`. 
+- Los itemsets frecuentes se han obtenido con Eclat y las reglas con `ruleInduction()`.
+- reglas con `divorced` en el consecuente, no redundantes
+
+**Lift mínimo = 1.3.** 
+
+**Soporte mínimo = 0.01.** -> cada regla se cumpla al menos 360 individuos.
+
+| Soporte mínimo | Individuos mínimos | Reglas divorcio | Reglas no divorcio |
+|---|---|---|---|
+| 0.005 | 180 | 1925 | 1234 |
+| **0.01** | **360** | **1363** | **1163** |
+| 0.02 | 720 | 760 | 925 |
+| 0.03 | 1080 | 448 | 699 |
+| 0.05 | 1800 | 171 | 366 |
+| 0.10 | 3600 | 21 | 66 |
+
+
+se interpretan en tres niveles:
+
+1. cada ítem por separado;
+2. las combinaciones más fuertes (mayor lift);
+3. las combinaciones más generales (mayor soporte, con lift ≥ 1.5).
+
+### Antecedentes del divorcio
+
+#### Lo frecuente no es lo asociado
+
+Los itemsets más frecuentes que incluyen el divorcio lo combinan con las categorías mayoritarias de la muestra. Por ejemplo, `{divorced=Sí, premarital_counseling=No}` tiene un soporte de 0.369. Sin embargo, por sí solas estas categorías apenas se asocian con el divorcio:
+
+- `premarital_counseling=No`: lift 1.06
+- `positive_negative_ratio=1-5`: lift 1.11
+- `child_before_marriage=No`: lift 0.97
+
+Aparecen en muchas reglas como simples "acompañantes" porque son muy frecuentes. Por ello, la importancia de un antecedente se valora por su lift individual y no por cuántas veces aparece en las reglas.
+
+#### Factores individuales
+
+Nueve ítems superan por sí solos el lift mínimo de 1.3:
+
+| Antecedente | Soporte | Confianza | Lift |
+|---|---|---|---|
+| `contempt=alto` | 0.053 | 0.768 | 1.67 |
+| `positive_negative_ratio=<1` | 0.028 | 0.758 | 1.65 |
+| `marriage_number=Tercer matrimonio` | 0.037 | 0.719 | 1.56 |
+| `repair_attempt_success=bajo` | 0.111 | 0.667 | 1.45 |
+| `stonewalling=alto` | 0.067 | 0.655 | 1.42 |
+| `criticism=alto` | 0.107 | 0.650 | 1.41 |
+| `education_level=Menos que secundaria` | 0.057 | 0.619 | 1.35 |
+| `defensiveness=alto` | 0.118 | 0.611 | 1.33 |
+| `shared_activities_weekly=bajo` | 0.137 | 0.601 | 1.31 |
+
+Destacan los **comportamientos negativos de comunicación en nivel alto**:
+
+- **El desprecio (`contempt=alto`) es el antecedente más fuerte.** Entre las parejas con desprecio alto, el 76.8 % se divorcia, frente al 46.0 % general.
+- Le siguen el **bloqueo** (`stonewalling`), la **crítica** (`criticism`) y la **actitud defensiva** (`defensiveness`) en nivel alto.
+- También influyen **el fracaso de los intentos de reparación** (`repair_attempt_success=bajo`) y **un ratio de interacciones positivas/negativas inferior a 1**.
+
+A estos se suman el **tercer matrimonio**, el **nivel educativo inferior a secundaria** y **pocas actividades compartidas**. Con un efecto moderado (lift entre 1.2 y 1.3) pero que afectan a muchos individuos (soportes entre 0.158 y 0.232) aparecen `contempt=medio`, `financial_stress=alto` y `conflict_frequency_weekly=alto`.
+
+Los antecedentes más fuertes corresponden a **niveles minoritarios**: entre el 3.8 % y el 6.9 % de la muestra. Es lo esperable, porque son los niveles extremos de las variables de riesgo. Son factores **muy fuertes pero que afectan a pocas parejas**, mientras que `repair_attempt_success=bajo`, `criticism=alto` o `defensiveness=alto` tienen un efecto algo menor y afectan a más individuos.
+
+#### Combinaciones de antecedentes
+
+**Perfiles de alto riesgo (top por lift).** Las 20 reglas más fuertes tienen:
+
+- una confianza entre 0.857 y 0.898;
+- un lift entre 1.86 y 1.95, cerca del máximo posible de 2.17;
+- un soporte entre 0.010 y 0.017, es decir, entre 360 y 620 individuos aproximadamente.
+
+17 de estas 20 reglas contienen `contempt=alto`. Cuando el desprecio alto se combina con otro comportamiento negativo o con conflictos frecuentes, la proporción de divorcios pasa del 76.8 % a cerca del 90 %:
+
+- `{contempt=alto, repair_attempt_success=bajo, conflict_frequency_weekly=alto} → divorcio`: confianza 0.898, lift 1.95, 396 individuos.
+- `{contempt=alto, repair_attempt_success=bajo} → divorcio`: confianza 0.871, lift 1.89, 622 individuos.
+
+**Patrones generales (top por soporte con lift ≥ 1.5).** Las combinaciones que afectan a más parejas tienen:
+
+- un soporte entre 0.058 y 0.071, es decir, entre 2075 y 2543 individuos;
+- una confianza en torno al 70 %;
+- un lift entre 1.50 y 1.60.
+
+Las más claras son:
+
+- `{repair_attempt_success=bajo, conflict_frequency_weekly=alto} → divorcio`: confianza 0.724, lift 1.57 (2271 individuos).
+- `{contempt=medio, repair_attempt_success=bajo} → divorcio`: confianza 0.736, lift 1.60 (2088 individuos).
+- `{criticism=alto, conflict_frequency_weekly=alto} → divorcio`: confianza 0.707, lift 1.54 (2151 individuos).
+
+Es decir, **los conflictos frecuentes que no se consiguen reparar** son el patrón de riesgo más extendido.
+
+### Antecedentes del no divorcio
+
+Los antecedentes del no divorcio son, en gran medida, el **reflejo inverso** de los del divorcio: niveles bajos de los comportamientos negativos y niveles altos de los positivos.
+
+| Antecedente | Soporte | Confianza | Lift |
+|---|---|---|---|
+| `positive_negative_ratio=>=5` | 0.183 | 0.718 | 1.33 |
+| `education_level=Posgrado` | 0.088 | 0.694 | 1.29 |
+| `conflict_frequency_weekly=bajo` | 0.076 | 0.694 | 1.29 |
+| `repair_attempt_success=alto` | 0.232 | 0.688 | 1.27 |
+| `defensiveness=bajo` | 0.177 | 0.683 | 1.26 |
+| `criticism=bajo` | 0.209 | 0.679 | 1.26 |
+| `contempt=bajo` | 0.354 | 0.664 | 1.23 |
+| `financial_stress=bajo` | 0.148 | 0.662 | 1.23 |
+| `shared_activities_weekly=alto` | 0.238 | 0.658 | 1.22 |
+
+Solo **un ratio de interacciones positivas/negativas de 5 o más** supera por sí solo el lift de 1.3: el 71.8 % de estas parejas no se divorcia, frente al 54.0 % general. Los lifts del no divorcio son más bajos que los del divorcio porque su máximo posible también lo es (1.85 frente a 2.17), así que no son directamente comparables entre clases.
+
+**Perfiles más protectores (top por lift).** Las 20 reglas más fuertes tienen:
+
+- una confianza entre 0.873 y 0.896;
+- un lift entre 1.62 y 1.66.
+
+14 de ellas contienen `education_level=Posgrado` y 11 contienen `positive_negative_ratio=>=5`. Aunque el posgrado tiene por sí solo un lift de 1.29, **refuerza claramente la protección cuando se combina con una buena comunicación**. Por ejemplo, `{education_level=Posgrado, defensiveness=bajo, positive_negative_ratio=>=5} → no divorcio` tiene una confianza de 0.896.
+
+**Patrón más general.** `{marriage_number=Primer matrimonio, contempt=bajo, repair_attempt_success=alto} → no divorcio` tiene una confianza de 0.813 y un lift de 1.51, y afecta a 4627 individuos (soporte 0.129).
+
+### El caso de `years_married`
+
+**Es una variable muy predictiva**: `years_married` es la variable más relacionada con el divorcio en el EDA (AUC* 0.70): la tasa de divorcio se mantiene en torno al 63 % los primeros 5 años y después cae hasta cerca del 1 %. En la ingeniería de variables es también la de mayor peso en la logística de referencia (0.14 en los pesos |β|) y necesita una forma no lineal (bisagra en 4 años).
+
+**se excluye en las reglas. porque La variable no mide lo mismo en los dos grupos**: en los divorciados son los años hasta el divorcio, y en los no divorciados, los años casados hasta la observación. Su valor depende, por tanto, del propio consecuente, y parte de su asociación con el divorcio es mecánica:
+
+- para llevar 20 años casados hay que no haberse divorciado antes;
+- muchos divorciados tienen pocos años de matrimonio porque el divorcio corta el recuento.
+
+Una regla como "≥ 20 años casados --> no divorcio" describe cómo está medida la variable, no que los años de matrimonio protejan del divorcio.
+
+**Si se incluye:** (con los mismos parámetros):
+
+- se obtienen 1909 reglas de divorcio y 1562 de no divorcio, y la variable aparece en el 29 % y el 26 % de ellas;
+- ocupa el 55 % del top-20 de divorcio y el 100 % del top-20 de no divorcio (aparece en las 30 mejores reglas de no divorcio);
+- en el no divorcio oculta otros antecedentes: `education_level` aparece 1 vez en el antecedente de las 30 mejores reglas con `years_married` y 20 veces sin ella.
+
+**al excluirla, lo que ha cambiado es:** Las demás reglas no cambian: las obtenidas sin la variable coinciden exactamente con las del análisis completo que no la contienen. Solo cambia qué reglas llegan al top. En el divorcio se mantienen los mismos antecedentes (`contempt`, `criticism`, `repair_attempt_success`), y en el no divorcio aparecen los que la variable ocultaba (`education_level` y `positive_negative_ratio`).
+
+**Implicación para los modelos.** En los modelos predictivos que siguen, la variable puede mantenerse: su objetivo es predecir y en test se mide igual que en train, así que su información es válida para la predicción. Lo que no se puede es interpretar su efecto como una protección de los años de matrimonio. Por eso las reglas de asociación, cuyo objetivo es interpretar, se centran en los demás antecedentes.
+
+### resumen
+
+- **El desprecio alto (`contempt=alto`) es el antecedente más fuerte del divorcio.** Le siguen el bloqueo, la crítica y la actitud defensiva en nivel alto, el fracaso de los intentos de reparación y un ratio de interacciones positivas/negativas inferior a 1. En combinación, estos factores elevan la proporción de divorcios hasta cerca del 90 %.
+- **El patrón de riesgo más extendido** es la combinación de **conflictos frecuentes con intentos de reparación fallidos**.
+- **Los antecedentes del no divorcio** son niveles bajos de comportamientos negativos y un **ratio positivo/negativo de 5 o más**. El **nivel de posgrado** refuerza la protección cuando se combina con una buena comunicación.
+- **Entre las sociodemográficas destacan el número de matrimonio y el nivel educativo**, en línea con el EDA (V = 0.16 y 0.20). El tercer matrimonio es el tercer antecedente más fuerte del divorcio (lift 1.56), pero aparece poco en las combinaciones porque es poco frecuente (5.2 %) y sus combinaciones no llegan al soporte mínimo. El posgrado actúa sobre todo como refuerzo de una buena comunicación. El resto (ingresos, edad, hijos) tiene un papel secundario.
+- **`years_married` se excluye de las reglas:** es la variable más predictiva, pero su asociación con el divorcio es en parte mecánica por cómo se mide. En los modelos predictivos puede mantenerse, pero su efecto no debe interpretarse como protector.
+- **Los resultados son estables** frente a la muestra, frente al soporte mínimo y frente a la imputación.
+
+### lo que aportan las reglas a los modelos
+
+- **Variables que deben estar en los modelos:** Los antecedentes más fuertes son las variables de dinámica de pareja (`contempt`, `positive_negative_ratio`, `repair_attempt_success`, `stonewalling`, `criticism`, `defensiveness`), el número de matrimonio y el nivel educativo. Confirma el orden de importancia del EDA con una medida distinta.
+- **Efectos casi aditivos.** Al combinar factores, la proporción de divorcios sube aproximadamente lo que se espera sumando sus efectos en escala logit, o algo menos. Por ejemplo, `contempt=alto` (76.8 %) y `repair_attempt_success=bajo` (66.7 %) llevarían a un 88.6 % si sus efectos se sumaran, y la regla observada da un 87.1 %. No hay indicios de interacciones fuertes
+- **La base imputada es adecuada.** Las asociaciones son prácticamente las mismas con y sin imputar, así que los modelos pueden entrenarse con la base imputada.
+
+- **`years_married`:** puede usarse para predecir, pero su efecto no debe interpretarse como protector.
+- **Interpretación de las predicciones.** Los perfiles de las reglas (por ejemplo, desprecio alto + intentos de reparación fallidos + conflictos frecuentes, con un 89.8 % de divorcios) ayudan a explicar qué parejas reciben probabilidades altas en los modelos.
+
+--> "Las reglas de asociación describen asociaciones y no relaciones causales." 
+- los resultados dependen de cómo se han discretizado las variables: discretizar pierde información  por ejemplo, los terciles de `age_at_marriage` no recogen su relación en U con el divorcio.
